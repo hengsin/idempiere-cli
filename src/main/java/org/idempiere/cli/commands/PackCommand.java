@@ -29,12 +29,12 @@ public class PackCommand {
 
     @Command(
             name = "normalize",
-            description = "Extract and normalize a 2Pack ZIP or PackOut.xml into a deterministic, Git-diffable directory",
+            description = "Extract and normalize a 2Pack ZIP or PackOut.(yaml|json|xml) into a deterministic, Git-diffable directory",
             mixinStandardHelpOptions = true
     )
     public static class NormalizeSubcommand implements Callable<Integer> {
 
-        @Parameters(index = "0", description = "Path to 2Pack .zip archive or PackOut.xml")
+        @Parameters(index = "0", description = "Path to 2Pack .zip archive or PackOut.(yaml|json|xml)")
         Path input;
 
         @Option(names = {"-o", "--output"}, description = "Output directory (default: ./2pack/<name>)")
@@ -48,13 +48,14 @@ public class PackCommand {
             try {
                 Path target = outputDir;
                 if (target == null) {
-                    String baseName = input.getFileName().toString().replaceAll("\\.(zip|xml)$", "");
+                    String baseName = input.getFileName().toString().replaceAll("\\.(zip|xml|yaml|yml|json)$", "");
                     target = Path.of("2pack", baseName);
                 }
                 PackService.NormalizeResult res = packService.normalize(input, target);
-                System.out.println("Normalized 2Pack: " + res.metadata().packageName());
+                System.out.println("Normalized 2Pack: " + res.metadata().packageName()
+                        + " (" + res.metadata().format().extension() + ")");
                 System.out.println("  Output dir:    " + res.outputDir());
-                System.out.println("  PackOut.xml:   " + res.normalizedXmlPath());
+                System.out.println("  Descriptor:    " + res.normalizedDescriptorPath());
                 if (res.metadata().targetClientId() != null) {
                     System.out.println("  Target Client: " + res.metadata().clientAttribute()
                             + " (AD_Client_ID=" + res.metadata().targetClientId() + ")");
@@ -74,7 +75,7 @@ public class PackCommand {
     )
     public static class BuildSubcommand implements Callable<Integer> {
 
-        @Parameters(index = "0", description = "Directory containing dict/PackOut.xml")
+        @Parameters(index = "0", description = "Directory containing dict/PackOut.(yaml|json|xml)")
         Path packDir;
 
         @Option(names = {"-o", "--output"}, description = "Output .zip archive path")
@@ -98,15 +99,15 @@ public class PackCommand {
 
     @Command(
             name = "diff",
-            description = "Show a normalized diff between two 2Pack archives, directories, or PackOut.xml files",
+            description = "Show a normalized diff between two 2Pack archives, directories, or PackOut.(yaml|json|xml) files",
             mixinStandardHelpOptions = true
     )
     public static class DiffSubcommand implements Callable<Integer> {
 
-        @Parameters(index = "0", description = "Left 2Pack (.zip, directory, or PackOut.xml)")
+        @Parameters(index = "0", description = "Left 2Pack (.zip, directory, or PackOut.(yaml|json|xml))")
         Path left;
 
-        @Parameters(index = "1", description = "Right 2Pack (.zip, directory, or PackOut.xml)")
+        @Parameters(index = "1", description = "Right 2Pack (.zip, directory, or PackOut.(yaml|json|xml))")
         Path right;
 
         @Inject

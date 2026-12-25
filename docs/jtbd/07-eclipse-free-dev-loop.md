@@ -159,14 +159,15 @@ idempiere-cli db restore before-2pack
 Track 2Packs cleanly in Git and apply them headlessly via REST:
 
 ```bash
-# Strip volatile timestamps/audit fields and sort attributes for clean Git PR diffs
+# Strip volatile timestamps/audit fields and sort keys/attributes for clean Git PR diffs
+# Supports PackOut.yaml, PackOut.json, and PackOut.xml
 idempiere-cli pack normalize ./2Pack_1.0.0.zip -o ./2pack/my-feature
 
 # Review semantic AD differences between two 2Packs
 idempiere-cli pack diff ./2Pack_v1.zip ./2Pack_v2.zip
 
 # Rebuild a valid 2Pack ZIP or apply directly from the normalized directory via REST PackIn
-# (auto-detects System vs. Tenant from PackOut.xml Client attribute)
+# (auto-detects System vs. Tenant from package.Client / Client attribute)
 idempiere-cli pack apply ./2pack/my-feature
 ```
 

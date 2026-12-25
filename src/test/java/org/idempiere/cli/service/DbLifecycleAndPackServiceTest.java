@@ -120,7 +120,7 @@ class DbLifecycleAndPackServiceTest {
         PackService.NormalizeResult norm = packService.normalize(zip1, normalizedDir);
         assertEquals("MyPack", norm.metadata().packageName());
         assertEquals("0", norm.metadata().targetClientId());
-        String normXml = Files.readString(norm.normalizedXmlPath(), StandardCharsets.UTF_8);
+        String normXml = Files.readString(norm.normalizedDescriptorPath(), StandardCharsets.UTF_8);
         assertFalse(normXml.contains("<Created>"));
         assertFalse(normXml.contains("UpdateDate="));
         assertFalse(normXml.contains("AD_Package_Exp_ID"));
@@ -193,11 +193,119 @@ class DbLifecycleAndPackServiceTest {
         assertTrue(agentsMd.contains("idempiere-cli db snapshot"));
     }
 
+    @Test
+    void testYamlAndJsonTwoPackNormalizeBuildDiffAndClientDetection(@TempDir Path tempDir) throws IOException {
+        String yamlV1 = """
+                package:
+                  UpdateDate: "2026-01-01"
+                  Version: "1.0.0"
+                  Name: "YamlFeature"
+                  Client: "11-GardenWorld-GardenWorld"
+                records:
+                  - _type: "AD_Table"
+                    _subtype: "table"
+                    TableName: "XX_Widget"
+                    Created: "2026-01-01 00:00:00"
+                    UpdatedBy: "100"
+                    _children:
+                      - _type: "AD_Column"
+                        _subtype: "table"
+                        ColumnName: "Name"
+                        Updated: "2026-01-01 00:00:00"
+                """;
+        String yamlV1AltTimestamps = """
+                package:
+                  Client: "11-GardenWorld-GardenWorld"
+                  Name: "YamlFeature"
+                  Version: "1.0.0"
+                  UpdateDate: "2026-12-26"
+                records:
+                  - UpdatedBy: "0"
+                    Created: "2026-12-26 06:00:00"
+                    TableName: "XX_Widget"
+                    _subtype: "table"
+                    _type: "AD_Table"
+                    _children:
+                      - ColumnName: "Name"
+                        Updated: "2026-12-26 06:00:00"
+                        _subtype: "table"
+                        _type: "AD_Column"
+                """;
+        String yamlV2 = """
+                package:
+                  Name: "YamlFeature"
+                  Version: "1.0.0"
+                  Client: "11-GardenWorld-GardenWorld"
+                records:
+                  - _type: "AD_Table"
+                    _subtype: "table"
+                    TableName: "XX_Widget"
+                    _children:
+                      - _type: "AD_Column"
+                        _subtype: "table"
+                        ColumnName: "Description"
+                """;
+
+        Path yamlZip1 = createTwoPackZipWithEntry(tempDir.resolve("YamlFeature_v1.zip"), "YamlFeature/dict/PackOut.yaml", yamlV1);
+        Path yamlZip1Alt = createTwoPackZipWithEntry(tempDir.resolve("YamlFeature_v1_alt.zip"), "YamlFeature/dict/PackOut.yaml", yamlV1AltTimestamps);
+        Path yamlFile2 = tempDir.resolve("PackOut.yaml");
+        Files.writeString(yamlFile2, yamlV2, StandardCharsets.UTF_8);
+
+        // Normalize YAML 2Pack
+        Path normYamlDir = tempDir.resolve("2pack/YamlFeature");
+        PackService.NormalizeResult res = packService.normalize(yamlZip1, normYamlDir);
+        assertEquals(PackService.PackFormat.YAML, res.metadata().format());
+        assertEquals("YamlFeature", res.metadata().packageName());
+        assertEquals("11", res.metadata().targetClientId());
+        assertTrue(res.normalizedDescriptorPath().endsWith(Path.of("dict", "PackOut.yaml")));
+        String normYamlText = Files.readString(res.normalizedDescriptorPath(), StandardCharsets.UTF_8);
+        assertFalse(normYamlText.contains("UpdateDate"));
+        assertFalse(normYamlText.contains("Created"));
+        assertFalse(normYamlText.contains("UpdatedBy"));
+        assertTrue(normYamlText.contains("_type: AD_Table"));
+
+        // Diff ignores timestamps and key order, catches real column change
+        assertEquals("", packService.diff(yamlZip1, yamlZip1Alt));
+        String yamlDiff = packService.diff(yamlZip1, yamlFile2);
+        assertTrue(yamlDiff.contains("-     ColumnName: Name"));
+        assertTrue(yamlDiff.contains("+     ColumnName: Description"));
+
+        // Build produces valid <pkg>/dict/PackOut.yaml ZIP and inspectArchive auto-detects client 11
+        Path rebuiltYamlZip = packService.buildArchive(normYamlDir, tempDir.resolve("rebuilt-yaml.zip"));
+        try (ZipFile zf = new ZipFile(rebuiltYamlZip.toFile())) {
+            assertNotNull(zf.getEntry("YamlFeature/dict/PackOut.yaml"));
+        }
+        PackService.PackMetadata inspectedYaml = packService.inspectArchive(rebuiltYamlZip);
+        assertEquals(PackService.PackFormat.YAML, inspectedYaml.format());
+        assertEquals("11", inspectedYaml.targetClientId());
+
+        // JSON 2Pack smoke check
+        String jsonPack = """
+                {
+                  "package": { "Name": "JsonFeature", "Version": "1.0.0", "Client": "0-SYSTEM-System", "UpdateDate": "2026-01-01" },
+                  "records": [{ "_type": "AD_Element", "ColumnName": "XX_Code", "Created": "2026-01-01" }]
+                }
+                """;
+        Path jsonZip = createTwoPackZipWithEntry(tempDir.resolve("JsonFeature.zip"), "JsonFeature/dict/PackOut.json", jsonPack);
+        PackService.PackMetadata inspectedJson = packService.inspectArchive(jsonZip);
+        assertEquals(PackService.PackFormat.JSON, inspectedJson.format());
+        assertEquals("0", inspectedJson.targetClientId());
+        PackService.NormalizeResult jsonNorm = packService.normalize(jsonZip, tempDir.resolve("2pack/JsonFeature"));
+        String normJsonText = Files.readString(jsonNorm.normalizedDescriptorPath(), StandardCharsets.UTF_8);
+        assertFalse(normJsonText.contains("UpdateDate"));
+        assertFalse(normJsonText.contains("Created"));
+        assertTrue(normJsonText.contains("\"ColumnName\" : \"XX_Code\""));
+    }
+
     private static Path createTwoPackZip(Path zipPath, String pkgName, String xml) throws IOException {
+        return createTwoPackZipWithEntry(zipPath, pkgName + "/dict/PackOut.xml", xml);
+    }
+
+    private static Path createTwoPackZipWithEntry(Path zipPath, String entryName, String content) throws IOException {
         try (OutputStream fos = Files.newOutputStream(zipPath);
              ZipOutputStream zos = new ZipOutputStream(fos)) {
-            zos.putNextEntry(new ZipEntry(pkgName + "/dict/PackOut.xml"));
-            zos.write(xml.getBytes(StandardCharsets.UTF_8));
+            zos.putNextEntry(new ZipEntry(entryName));
+            zos.write(content.getBytes(StandardCharsets.UTF_8));
             zos.closeEntry();
         }
         return zipPath;

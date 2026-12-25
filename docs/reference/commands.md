@@ -172,7 +172,7 @@ idempiere-cli db restore before-packin
 ```
 
 ### `pack`
-Git-friendly 2Pack workflows: normalize `PackOut.xml` (stripping volatile timestamps/audit fields), rebuild valid 2Pack ZIPs, diff 2Packs, and apply via iDempiere REST PackIn.
+Git-friendly 2Pack workflows for YAML (`PackOut.yaml`), JSON (`PackOut.json`), and XML (`PackOut.xml`): normalize descriptors (stripping volatile timestamps/audit fields), rebuild valid 2Pack ZIPs, diff 2Packs, and apply via iDempiere REST PackIn (auto-detecting System vs. Tenant).
 
 ```bash
 idempiere-cli pack normalize ./2Pack_1.0.0.zip -o ./2pack/my-feature
