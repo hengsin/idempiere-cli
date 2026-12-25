@@ -98,3 +98,20 @@ idempiere-cli test PoExporterTest#testMethod
 # Suspend test JVM on JDWP port 5006 so VS Code / Zed can attach
 idempiere-cli test PoExporterTest --debug
 ```
+
+## 7. DB Lifecycle, Git-Friendly 2Pack, and Agent Rules
+
+```bash
+# Snapshot PostgreSQL before risky AD/SQL changes, run migrations, or restore
+idempiere-cli db snapshot before-change
+idempiere-cli db migrate
+idempiere-cli db restore before-change
+
+# Normalize 2Pack for Git diffs, compare 2Packs, or apply via REST PackIn
+idempiere-cli pack normalize ./2Pack.zip -o ./2pack/feature
+idempiere-cli pack diff ./2Pack_v1.zip ./2Pack_v2.zip
+idempiere-cli pack apply ./2pack/feature
+
+# Scaffold AGENTS.md for a plugin or workspace
+idempiere-cli ide ai-init --dir=./my-plugin
+```

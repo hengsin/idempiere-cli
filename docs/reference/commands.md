@@ -152,12 +152,33 @@ idempiere-cli mcp inspect --dry-run
 ```
 
 ### `ide`
-Synchronize JDT LS `.classpath` files and generate editor debug/workspace configs (`.vscode/launch.json`, `.zed/debug.json`, `idempiere-dev.code-workspace`), or restore backed-up PDE `.classpath` files.
+Synchronize JDT LS `.classpath` files and generate editor debug/workspace configs (`.vscode/launch.json`, `.zed/debug.json`, `idempiere-dev.code-workspace`), restore backed-up PDE `.classpath` files, or scaffold `AGENTS.md` for AI coding agents.
 
 ```bash
 idempiere-cli ide sync
 idempiere-cli ide sync --ide=vscode
 idempiere-cli ide restore
+idempiere-cli ide ai-init --dir=./my-plugin
+```
+
+### `db`
+Local database lifecycle helpers for applying iDempiere SQL migrations (`RUN_SyncDBDev.sh`) and taking/restoring PostgreSQL snapshots (`pg_dump`/`pg_restore`).
+
+```bash
+idempiere-cli db migrate
+idempiere-cli db snapshot before-packin
+idempiere-cli db snapshots
+idempiere-cli db restore before-packin
+```
+
+### `pack`
+Git-friendly 2Pack workflows: normalize `PackOut.xml` (stripping volatile timestamps/audit fields), rebuild valid 2Pack ZIPs, diff 2Packs, and apply via iDempiere REST PackIn.
+
+```bash
+idempiere-cli pack normalize ./2Pack_1.0.0.zip -o ./2pack/my-feature
+idempiere-cli pack diff ./2Pack_v1.zip ./2Pack_v2.zip
+idempiere-cli pack build ./2pack/my-feature -o ./target/my-feature.zip
+idempiere-cli pack apply ./2pack/my-feature --log-migration-script
 ```
 
 ### `test`

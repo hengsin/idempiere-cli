@@ -7,6 +7,7 @@ package org.idempiere.cli;
 import io.quarkus.picocli.runtime.annotations.TopCommand;
 import org.idempiere.cli.commands.AddCommand;
 import org.idempiere.cli.commands.ConfigCommand;
+import org.idempiere.cli.commands.DbCommand;
 import org.idempiere.cli.commands.DeployCommand;
 import org.idempiere.cli.commands.DepsCommand;
 import org.idempiere.cli.commands.DevCommand;
@@ -20,6 +21,7 @@ import org.idempiere.cli.commands.InitCommand;
 import org.idempiere.cli.commands.McpCommand;
 import org.idempiere.cli.commands.MigrateCommand;
 import org.idempiere.cli.commands.OsgiCommand;
+import org.idempiere.cli.commands.PackCommand;
 import org.idempiere.cli.commands.ReloadCommand;
 import org.idempiere.cli.commands.RestCommand;
 import org.idempiere.cli.commands.SetupDevEnvCommand;
@@ -50,6 +52,8 @@ import picocli.CommandLine.Command;
                 TestCommand.class,
                 RestCommand.class,
                 McpCommand.class,
+                DbCommand.class,
+                PackCommand.class,
                 MigrateCommand.class,
                 DepsCommand.class,
                 DistCommand.class,

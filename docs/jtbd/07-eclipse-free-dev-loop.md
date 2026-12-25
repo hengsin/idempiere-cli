@@ -139,3 +139,41 @@ idempiere-cli test PoExporterTest --debug
 # Preview the exact Maven command
 idempiere-cli test PoExporterTest --debug --dry-run
 ```
+
+## 7. Database Snapshots, Migrations, and Git-Friendly 2Pack
+
+Before applying risky migrations, 2Packs, or agentic experiments, snapshot your local PostgreSQL database:
+
+```bash
+# Create and list local snapshots under .idp/snapshots/
+idempiere-cli db snapshot before-2pack
+idempiere-cli db snapshots
+
+# Apply pending core SQL migration scripts (wraps RUN_SyncDBDev.sh)
+idempiere-cli db migrate
+
+# Roll back in seconds if needed
+idempiere-cli db restore before-2pack
+```
+
+Track 2Packs cleanly in Git and apply them headlessly via REST:
+
+```bash
+# Strip volatile timestamps/audit fields and sort attributes for clean Git PR diffs
+idempiere-cli pack normalize ./2Pack_1.0.0.zip -o ./2pack/my-feature
+
+# Review semantic AD differences between two 2Packs
+idempiere-cli pack diff ./2Pack_v1.zip ./2Pack_v2.zip
+
+# Rebuild a valid 2Pack ZIP or apply directly from the normalized directory via REST PackIn
+# (auto-detects System vs. Tenant from PackOut.xml Client attribute)
+idempiere-cli pack apply ./2pack/my-feature
+```
+
+## 8. Scaffold AI Agent Instructions
+
+Generate a tailored `AGENTS.md` (plus `CLAUDE.md` / `GEMINI.md` pointers) for any plugin or workspace:
+
+```bash
+idempiere-cli ide ai-init --dir=./my-plugin
+```
