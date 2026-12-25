@@ -9,6 +9,7 @@ Use this hub by scenario.
 ## Daily Flow
 
 - [Daily Plugin Development Loop](jtbd/02-daily-plugin-loop.md)
+- [Eclipse-Free Development and Debugging Loop](jtbd/07-eclipse-free-dev-loop.md)
 
 ## If Something Breaks
 

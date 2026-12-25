@@ -105,6 +105,41 @@ Includes:
 
 ## Deploy & Distribution
 
+### `dev`
+Launch iDempiere Equinox from an ephemeral, non-mutating overlay defined in `idempiere.dev.yaml` (no Eclipse PDE required).
+
+```bash
+idempiere-cli dev --debug
+idempiere-cli dev --config ./idempiere.dev.yaml --debug --dry-run
+idempiere-cli dev --build --debug --suspend --clean
+```
+
+### `reload`
+Compile and reload an OSGi bundle in a running Equinox dev server via the OSGi console (`update` + `refresh` + `start` + `diag`), or check runtime bundle health.
+
+```bash
+idempiere-cli reload --status
+idempiere-cli reload org.idempiere.mcp.server --build
+```
+
+### `ide`
+Synchronize JDT LS `.classpath` files and generate editor debug/workspace configs (`.vscode/launch.json`, `.zed/debug.json`, `idempiere-dev.code-workspace`), or restore backed-up PDE `.classpath` files.
+
+```bash
+idempiere-cli ide sync
+idempiere-cli ide sync --ide=vscode
+idempiere-cli ide restore
+```
+
+### `test`
+Run headless JUnit/OSGi Tycho tests for iDempiere core (`org.idempiere.test`) or a plugin repository, with optional JDWP suspend (`-DdebugPort`).
+
+```bash
+idempiere-cli test PoExporterTest
+idempiere-cli test PoExporterTest#testExport --debug --debug-port=5006
+idempiere-cli test PoExporterTest --dry-run
+```
+
 ### `deploy`
 Deploy built JAR to iDempiere instance.
 

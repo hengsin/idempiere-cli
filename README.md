@@ -12,7 +12,8 @@ A command-line tool for iDempiere plugin engineering, built with [Quarkus](https
 - environment checks and setup (`doctor`, `setup-dev-env`)
 - scaffolding and component generation (`init`, `add`)
 - quality gates (`validate`, `deps`, `info`)
-- delivery (`build`, `deploy`, `package`, `migrate`)
+- Eclipse-free dev & debug loop (`dev`, `reload`, `ide`, `test`)
+- delivery (`deploy`, `dist`, `migrate`)
 
 It complements iDempiere runtime/Application Dictionary tooling; it does not replace them.
 
@@ -58,6 +59,7 @@ Start from the [Documentation Hub](docs/README.md).
 Practical guides:
 - [Onboarding in 15 Minutes](docs/jtbd/01-onboarding-15-min.md)
 - [Daily Plugin Development Loop](docs/jtbd/02-daily-plugin-loop.md)
+- [Eclipse-Free Development and Debugging Loop](docs/jtbd/07-eclipse-free-dev-loop.md)
 - [Troubleshooting Guide](docs/jtbd/03-troubleshooting.md)
 - [Automation and Exit Codes](docs/jtbd/04-automation-exit-codes.md)
 - [Pre-Release Smoke Validation](docs/jtbd/06-pre-release-smoke.md)

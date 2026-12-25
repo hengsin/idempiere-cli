@@ -1,0 +1,116 @@
+# Eclipse-Free Development and Debugging Loop
+
+Run, reload, test, and debug iDempiere core and multi-plugin stacks (for example core + `idempiere-rest` + `idempiere-mcp`) from the terminal using any LSP/DAP editor (VS Code, Antigravity, Zed, Neovim) or AI coding agent without Eclipse PDE.
+
+## Prerequisites
+
+- Built iDempiere core checkout (`./mvnw verify` completed so `org.idempiere.p2/target/products/org.adempiere.server.product/...` exists)
+- Local `idempiere.properties`, `idempiereEnv.properties`, `jettyhome/`, and `hazelcast.xml` configured in the iDempiere checkout
+- Optional plugin checkouts or built p2 repositories
+
+## 1. Create `idempiere.dev.yaml`
+
+Place `idempiere.dev.yaml` in your workspace directory:
+
+```yaml
+runtime:
+  idempiere: ../idempiere
+  jdwp:
+    port: 5005
+    suspend: false
+  osgiConsolePort: 12612
+  debugTimeoutMs: 3600000
+
+# Optional: mount modified core bundles live over the built product JARs
+# coreOverrides:
+#   - auto
+#   - org.adempiere.base
+
+plugins:
+  # Prebuilt p2 repository artifact (zero JAR copying, attaches sibling *-sources.jar on ide sync)
+  - id: com.trekglobal.idempiere.rest.api
+    source: p2:file://../idempiere-rest/com.trekglobal.idempiere.extensions.p2/target/repository
+    startLevel: 5
+    autoStart: true
+
+  # Local source plugin (live classes mounted via dev.properties)
+  - id: org.idempiere.mcp.server
+    path: ../../idempiere-master/idempiere-mcp/org.idempiere.mcp.server
+    startLevel: 5
+    autoStart: true
+
+env:
+  MCP_CORS_ORIGIN: "*"
+```
+
+## 2. Synchronize Editor Classpaths and Debug Configs
+
+`eclipse.jdt.ls` (used by VS Code, Antigravity, Zed, and Neovim) does not natively resolve `org.eclipse.pde.core.requiredPlugins` from Tycho target platforms. `ide sync` resolves OSGi `Require-Bundle`, `Import-Package`, `Fragment-Host` class providers, and `-sources.jar` attachments into explicit `.classpath` entries and generates editor attach configs:
+
+```bash
+idempiere-cli ide sync
+```
+
+This generates:
+- Updated `.classpath` for each `path:` plugin and `coreOverrides` module (original `.classpath` files are backed up once in `.idp/backups/`)
+- `.vscode/launch.json` (JDWP attach on port `5005` and test attach on port `5006`)
+- `.zed/debug.json`
+- `idempiere-dev.code-workspace` (multi-root workspace with Hot Code Replace enabled)
+
+Before committing changes in tracked plugin repositories, restore the original PDE `.classpath` files cleanly:
+
+```bash
+idempiere-cli ide restore
+```
+
+## 3. Launch Equinox with JDWP and OSGi Diagnostics
+
+Preview the generated overlay and launch command without starting the server:
+
+```bash
+idempiere-cli dev --debug --dry-run
+```
+
+Boot Equinox from the ephemeral overlay under `.idp/runtime/<profile>/` (the base iDempiere product is never modified):
+
+```bash
+# Normal debug launch (JDWP on 5005, stretched Jetty idle timeouts, post-boot OSGi diag)
+idempiere-cli dev --debug
+
+# Compile local source plugins before booting and wait for debugger at startup (Activator breakpoints)
+idempiere-cli dev --build --debug --suspend
+
+# Reset Equinox OSGi state cache on startup
+idempiere-cli dev --debug --clean
+```
+
+Once Equinox starts, `dev` connects to the Equinox Gogo console (`localhost:12612`), verifies all declared plugins and `coreOverrides`, and automatically runs `diag <id>` on any bundle stuck in `INSTALLED`.
+
+## 4. Edit, Compile, and Reload Bundles
+
+For method-body edits while attached via JDWP, your editor's Hot Code Replace updates running classes in place.
+
+For structural changes (`MANIFEST.MF`, `OSGI-INF`, new classes, or edits made by AI agents on disk):
+
+```bash
+# Compile a single bundle and trigger OSGi update + refresh + start + diag
+idempiere-cli reload org.idempiere.mcp.server --build
+
+# Check overall bundle health and diagnose any unresolved bundles
+idempiere-cli reload --status
+```
+
+## 5. Run Headless Unit Tests (with Optional Debugger Attach)
+
+Run JUnit/OSGi tests in `org.idempiere.test` (automatically supplying the required 25-module Tycho `-pl` reactor list) or in a plugin repository:
+
+```bash
+# Run a single test class or method
+idempiere-cli test PoExporterTest#testExport
+
+# Suspend test JVM on JDWP port 5006 so VS Code / Zed can attach
+idempiere-cli test PoExporterTest --debug
+
+# Preview the exact Maven command
+idempiere-cli test PoExporterTest --debug --dry-run
+```
