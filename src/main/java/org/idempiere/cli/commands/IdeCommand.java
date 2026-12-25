@@ -141,7 +141,7 @@ public class IdeCommand {
 
     @Command(
             name = "ai-init",
-            description = "Scaffold AGENTS.md (and optional CLAUDE.md/GEMINI.md pointers) for Eclipse-free agentic development",
+            description = "Scaffold AGENTS.md, .agents/skills/idempiere-cli-dev-debug, and CLAUDE.md/GEMINI.md pointers",
             mixinStandardHelpOptions = true
     )
     public static class AiInitSubcommand implements Callable<Integer> {
@@ -150,11 +150,14 @@ public class IdeCommand {
                 defaultValue = ".")
         Path targetDir;
 
-        @Option(names = {"--force"}, description = "Overwrite existing AGENTS.md / pointer files")
+        @Option(names = {"--force"}, description = "Overwrite existing AGENTS.md, skill, and pointer files")
         boolean force;
 
         @Option(names = {"--no-pointers"}, description = "Do not create CLAUDE.md and GEMINI.md pointer files")
         boolean noPointers;
+
+        @Option(names = {"--no-skills"}, description = "Do not create .agents/skills/idempiere-cli-dev-debug/SKILL.md")
+        boolean noSkills;
 
         @Inject
         OsgiManifestReader manifestReader;
@@ -193,6 +196,17 @@ public class IdeCommand {
                         }
                     }
                 }
+
+                if (!noSkills) {
+                    Path skillFile = dir.resolve(".agents/skills/idempiere-cli-dev-debug/SKILL.md");
+                    if (Files.exists(skillFile) && !force) {
+                        System.out.println("Skipped existing " + skillFile + " (use --force to overwrite).");
+                    } else {
+                        Files.createDirectories(skillFile.getParent());
+                        Files.writeString(skillFile, renderSkillMd(), StandardCharsets.UTF_8);
+                        System.out.println("Created: " + skillFile);
+                    }
+                }
                 return ExitCodes.SUCCESS;
             } catch (Exception e) {
                 System.err.println("Error scaffolding AI agent rules: " + e.getMessage());
@@ -204,9 +218,21 @@ public class IdeCommand {
             return """
                     # AGENTS.md — %s
 
-                    Guidance for AI coding agents (Codex, Antigravity, Claude Code, OpenCode) working on this iDempiere %s without Eclipse PDE.
+                    Guidance for AI coding agents (Antigravity, Codex, Claude Code, OpenCode) working on this iDempiere %s without Eclipse PDE.
 
-                    ## Development Loop (`idempiere-cli`)
+                    ## Build & Verification Protocol (Prefer `idempiere-cli`, Avoid Maven Races)
+
+                    Always prefer `idempiere-cli` over raw `./mvnw` / `mvn` / `java` commands so builds do not race with `dev --watch`:
+
+                    1. **Check runtime state first:** Run `idempiere-cli reload --status`.
+                    2. **If `Dev Watcher: ACTIVE`:** **Do NOT run `./mvnw` or `mvn` manually.** `dev --watch` automatically compiles (`tycho-compiler` + `tycho-ds`) and hot-reloads changed bundles on disk. Re-run `idempiere-cli reload --status` after edits to confirm `[SUCCESS]` and `INSTALLED: 0`.
+                    3. **If Equinox is running without `--watch`:** Run `idempiere-cli reload %s --build` (never restart Equinox manually for routine bundle edits).
+                    4. **If nothing is running:**
+                       - For unit tests: `idempiere-cli test [TestClass#method]`
+                       - To boot and test live: `idempiere-cli dev --build`
+                       - Fall back to raw `./mvnw` only if `idempiere-cli` is not installed.
+
+                    ## Quick Reference (`idempiere-cli`)
 
                     - **Validate & check OSGi deps:** `idempiere-cli validate --strict` and `idempiere-cli deps`
                     - **Boot Equinox with live reload & JDWP (port 5005):** `idempiere-cli dev --debug --watch`
@@ -215,7 +241,7 @@ public class IdeCommand {
                     - **Run headless tests (optional JDWP 5006):** `idempiere-cli test [TestClass#method] [--debug]`
                     - **Sync/restore JDT LS `.classpath` for VS Code / Zed:** `idempiere-cli ide sync` / `idempiere-cli ide restore`
                     - **REST & MCP helpers:** `idempiere-cli rest token --export`, `idempiere-cli mcp inspect --with-token`
-                    - **DB safety & 2Pack:** `idempiere-cli db snapshot before-change`, `idempiere-cli db migrate`, `idempiere-cli pack normalize <zip>`, `idempiere-cli pack apply <dir>`
+                    - **DB safety & 2Pack (YAML/JSON/XML):** `idempiere-cli db snapshot before-change`, `idempiere-cli db migrate`, `idempiere-cli pack normalize <zip>`, `idempiere-cli pack apply <dir>`
 
                     ## Guardrails
 
@@ -223,7 +249,36 @@ public class IdeCommand {
                     2. **Restore `.classpath` before committing:** Run `idempiere-cli ide restore` if `.classpath` is tracked in Git.
                     3. **OSGi manifests & DS:** Keep `META-INF/MANIFEST.MF` (`Require-Bundle`, `Import-Package`) and `OSGI-INF/*.xml` in sync; verify with `idempiere-cli reload --status` (0 `INSTALLED` bundles).
                     4. **Database portability:** Write SQL compatible with both PostgreSQL and Oracle, and take a `db snapshot` before testing destructive AD/2Pack changes.
-                    """.formatted(bundleName, isPlugin ? "OSGi plugin" : "workspace", bundleName, bundleName);
+                    """.formatted(bundleName, isPlugin ? "OSGi plugin" : "workspace", bundleName, bundleName, bundleName);
+        }
+
+        public static String renderSkillMd() {
+            return """
+                    ---
+                    name: idempiere-cli-dev-debug
+                    description: Build, reload, test, and inspect iDempiere core and plugins without Eclipse PDE using idempiere-cli instead of raw Maven commands.
+                    ---
+
+                    # iDempiere Eclipse-Free Agent Workflow (`idempiere-cli`)
+
+                    ## Before Running Any Build Command
+
+                    1. Run `idempiere-cli reload --status`.
+                    2. If `Dev Watcher: ACTIVE`, **do NOT invoke `./mvnw` or `mvn`** — `dev --watch` already runs Tycho compile + `tycho-ds` + OSGi reload automatically and writes live status to `.idp/runtime/<profile>/watch.json`. Wait briefly and re-run `idempiere-cli reload --status` to confirm `[SUCCESS]` and `INSTALLED: 0`.
+                    3. If Equinox is running without `--watch`, run `idempiere-cli reload <bundle-id> --build`.
+                    4. If no Equinox server is running, use `idempiere-cli test [Class#method]` for tests or `idempiere-cli dev --build` to launch the server.
+
+                    ## Common Commands
+
+                    - `idempiere-cli dev --debug --watch` — boot Equinox with JDWP (:5005) and live auto-compile/reload
+                    - `idempiere-cli reload --status` — check watcher build result + OSGi bundle health (`diag`)
+                    - `idempiere-cli osgi ss <filter>` / `idempiere-cli osgi diag <id>` — query Equinox Gogo console
+                    - `idempiere-cli ide sync` / `idempiere-cli ide restore` — sync/restore JDT LS `.classpath`
+                    - `idempiere-cli test [Class#method] [--debug]` — run headless JUnit/OSGi tests
+                    - `idempiere-cli rest token --export` / `idempiere-cli mcp inspect --with-token` — REST/MCP helpers
+                    - `idempiere-cli db snapshot <name>` / `idempiere-cli db migrate` / `idempiere-cli db restore <name>` — DB lifecycle
+                    - `idempiere-cli pack normalize|diff|build|apply` — Git-friendly YAML/JSON/XML 2Pack workflows
+                    """;
         }
     }
 }

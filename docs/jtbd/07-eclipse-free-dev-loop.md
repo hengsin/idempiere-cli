@@ -171,9 +171,14 @@ idempiere-cli pack diff ./2Pack_v1.zip ./2Pack_v2.zip
 idempiere-cli pack apply ./2pack/my-feature
 ```
 
-## 8. Scaffold AI Agent Instructions
+## 8. Scaffold AI Agent Instructions (and Avoid Concurrent Maven Races)
 
-Generate a tailored `AGENTS.md` (plus `CLAUDE.md` / `GEMINI.md` pointers) for any plugin or workspace:
+When `dev --watch` runs alongside an AI coding agent (Antigravity, Codex, Claude Code, OpenCode), `idempiere-cli` coordinates builds automatically:
+- `dev --watch` records its live PID and latest per-bundle compile/reload status in `.idp/runtime/<profile>/watch.json`.
+- `BundleBuildService` acquires a cross-process per-bundle file lock (`.idp/locks/<bsn>.lock`) so concurrent compiles never corrupt `target/classes/`.
+- `idempiere-cli reload --status` prints both the active watcher state and OSGi bundle health, and `reload <bsn> --build` skips redundant Maven builds if `dev --watch` already compiled newer than the latest source edit.
+
+Generate a tailored `AGENTS.md`, `.agents/skills/idempiere-cli-dev-debug/SKILL.md`, and `CLAUDE.md` / `GEMINI.md` pointers for any plugin or workspace so AI agents check `reload --status` instead of launching competing `./mvnw` builds:
 
 ```bash
 idempiere-cli ide ai-init --dir=./my-plugin

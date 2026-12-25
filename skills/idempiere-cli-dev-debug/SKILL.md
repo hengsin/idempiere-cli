@@ -7,6 +7,15 @@ description: Run, debug, reload, test, and sync IDE classpaths for iDempiere cor
 
 Use `idempiere-cli` to run and debug iDempiere Equinox and multi-plugin stacks (for example core + `idempiere-rest` + `idempiere-mcp`) from the terminal and attach from VS Code, Antigravity, Zed, or Neovim without Eclipse PDE.
 
+## Agent Build Coordination (Avoid Racing `dev --watch`)
+
+Before running any Maven build after editing code:
+
+1. Run `idempiere-cli reload --status`.
+2. If output shows **`Dev Watcher: ACTIVE`**, **do NOT invoke `./mvnw` or `mvn` manually** — `dev --watch` already runs Tycho compilation (`tycho-compiler` + `tycho-ds`) and OSGi hot-reload automatically. Re-run `idempiere-cli reload --status` to confirm `[SUCCESS]` and `INSTALLED: 0`.
+3. If Equinox is running without `--watch`, run `idempiere-cli reload <bundle-id> --build`.
+4. If no Equinox server is running, use `idempiere-cli test [Class#method]` for unit tests or `idempiere-cli dev --build` to launch and test live.
+
 ## 1. Define `idempiere.dev.yaml`
 
 ```yaml

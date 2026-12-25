@@ -6,6 +6,7 @@ import org.idempiere.cli.service.BundleBuildService;
 import org.idempiere.cli.service.DevConfigService;
 import org.idempiere.cli.service.OsgiConsoleClient;
 import org.idempiere.cli.service.OsgiManifestReader;
+import org.idempiere.cli.service.WatchStateService;
 import org.idempiere.cli.util.ExitCodes;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
@@ -57,6 +58,9 @@ public class ReloadCommand implements Callable<Integer> {
     @Inject
     BundleBuildService bundleBuildService;
 
+    @Inject
+    WatchStateService watchStateService;
+
     @Override
     public Integer call() {
         try {
@@ -76,7 +80,7 @@ public class ReloadCommand implements Callable<Integer> {
                     : (config != null ? config.getRuntime().getOsgiConsolePort() : 12612);
 
             if (statusOnly || bundleSymbolicName == null || bundleSymbolicName.isBlank()) {
-                return runStatusCheck(effectiveHost, effectivePort);
+                return runStatusCheck(config, effectiveHost, effectivePort);
             }
 
             // Optional targeted compile before OSGi update/refresh
@@ -133,7 +137,25 @@ public class ReloadCommand implements Callable<Integer> {
         }
     }
 
-    private int runStatusCheck(String host, int port) throws Exception {
+    private int runStatusCheck(DevConfig config, String host, int port) throws Exception {
+        boolean watchHasFailure = false;
+        Optional<WatchStateService.WatchStatus> watchStatusOpt =
+                config != null ? watchStateService.readActiveStatus(config) : Optional.empty();
+        if (watchStatusOpt.isPresent()) {
+            WatchStateService.WatchStatus ws = watchStatusOpt.get();
+            System.out.println("Dev Watcher: ACTIVE (pid=" + ws.pid()
+                    + ", auto-compile + OSGi reload enabled; do NOT run manual ./mvnw)");
+            for (var entry : ws.bundles().entrySet()) {
+                WatchStateService.BundleBuildState bs = entry.getValue();
+                System.out.println("  [" + bs.status() + "] " + entry.getKey()
+                        + (bs.message() != null && !bs.message().isBlank() ? " — " + bs.message() : ""));
+            }
+            watchHasFailure = ws.hasFailedBuild();
+            System.out.println();
+        } else {
+            System.out.println("Dev Watcher: inactive");
+        }
+
         if (!osgiConsoleClient.isReachable(host, port)) {
             System.err.println("Error: OSGi console not reachable at " + host + ":" + port);
             return ExitCodes.IO_ERROR;
@@ -160,7 +182,7 @@ public class ReloadCommand implements Callable<Integer> {
             }
             return ExitCodes.VALIDATION_ERROR;
         }
-        return ExitCodes.SUCCESS;
+        return watchHasFailure ? ExitCodes.VALIDATION_ERROR : ExitCodes.SUCCESS;
     }
 
     private boolean compileBundle(DevConfig config, DevConfigService.ResolvedRuntime runtime, String bsn) {
@@ -171,13 +193,24 @@ public class ReloadCommand implements Callable<Integer> {
             }
             Path dir = config.resolvePath(plugin.getPath());
             Optional<OsgiManifestReader.BundleMetadata> meta = manifestReader.read(dir);
-            if ((meta.isPresent() && bsn.equals(meta.get().symbolicName())) || bsn.equals(plugin.getId())) {
+            String resolvedBsn = meta.map(OsgiManifestReader.BundleMetadata::symbolicName).orElse(plugin.getId());
+            if (bsn.equals(resolvedBsn) || bsn.equals(plugin.getId())) {
+                if (watchStateService.isFreshlyBuiltByWatch(config, resolvedBsn, dir)) {
+                    System.out.println("Skipping redundant Maven compile for " + resolvedBsn
+                            + " (already compiled by active dev --watch).");
+                    return true;
+                }
                 return bundleBuildService.buildExternalPlugin(dir, runtime.idempiereRoot());
             }
         }
         // Check core module inside idempiereRoot
         Path coreCandidate = runtime.idempiereRoot().resolve(bsn);
         if (manifestReader.read(coreCandidate).isPresent()) {
+            if (watchStateService.isFreshlyBuiltByWatch(config, bsn, coreCandidate)) {
+                System.out.println("Skipping redundant Maven compile for " + bsn
+                        + " (already compiled by active dev --watch).");
+                return true;
+            }
             return bundleBuildService.buildCoreModules(runtime.idempiereRoot(), List.of(coreCandidate));
         }
         System.err.println("Warning: Could not find local source directory for '" + bsn + "'; skipping build.");

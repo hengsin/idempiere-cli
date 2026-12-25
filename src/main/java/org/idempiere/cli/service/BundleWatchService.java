@@ -47,6 +47,9 @@ public class BundleWatchService {
     @Inject
     OsgiConsoleClient osgiConsoleClient;
 
+    @Inject
+    WatchStateService watchStateService;
+
     public record WatchedBundle(String symbolicName, Path bundleDir, boolean coreModule) {
     }
 
@@ -76,9 +79,15 @@ public class BundleWatchService {
             registerSubtreeIfExists(watchService, target.bundleDir().resolve("OSGI-INF"), target, keyToBundle, keyToDir);
         }
 
+        watchStateService.writeActive(
+                config,
+                consoleHost,
+                consolePort,
+                targets.stream().map(WatchedBundle::symbolicName).toList());
+
         AtomicBoolean running = new AtomicBoolean(true);
         Thread watcherThread = new Thread(() -> runLoop(
-                watchService, keyToBundle, keyToDir, runtime.idempiereRoot(), consoleHost, consolePort,
+                config, watchService, keyToBundle, keyToDir, runtime.idempiereRoot(), consoleHost, consolePort,
                 equinoxProcess, running), "idempiere-dev-watcher");
         watcherThread.setDaemon(true);
         watcherThread.start();
@@ -88,6 +97,7 @@ public class BundleWatchService {
 
         return () -> {
             running.set(false);
+            watchStateService.clear(config);
             try {
                 watchService.close();
             } catch (IOException ignored) {
@@ -116,6 +126,7 @@ public class BundleWatchService {
     }
 
     private void runLoop(
+            DevConfig config,
             WatchService watchService,
             Map<WatchKey, WatchedBundle> keyToBundle,
             Map<WatchKey, Path> keyToDir,
@@ -159,7 +170,7 @@ public class BundleWatchService {
                 } else if (!pending.isEmpty() && (System.currentTimeMillis() - lastChangeAt) >= DEBOUNCE_MS) {
                     List<WatchedBundle> batch = new ArrayList<>(pending);
                     pending.clear();
-                    handleChangedBundles(batch, idempiereRoot, consoleHost, consolePort);
+                    handleChangedBundles(config, batch, idempiereRoot, consoleHost, consolePort);
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -174,29 +185,39 @@ public class BundleWatchService {
     }
 
     private void handleChangedBundles(
+            DevConfig config,
             List<WatchedBundle> changed,
             Path idempiereRoot,
             String consoleHost,
             int consolePort
     ) {
-        List<Path> coreDirs = changed.stream().filter(WatchedBundle::coreModule).map(WatchedBundle::bundleDir).toList();
+        List<WatchedBundle> coreBundles = changed.stream().filter(WatchedBundle::coreModule).toList();
+        List<Path> coreDirs = coreBundles.stream().map(WatchedBundle::bundleDir).toList();
         List<WatchedBundle> external = changed.stream().filter(b -> !b.coreModule()).toList();
         List<WatchedBundle> compiled = new ArrayList<>();
 
         if (!coreDirs.isEmpty()) {
+            for (WatchedBundle cb : coreBundles) {
+                watchStateService.updateBundleState(config, cb.symbolicName(), "BUILDING", "Compiling core module...");
+            }
             System.out.println("\n[idp watch] Change detected in core module(s); compiling...");
             if (bundleBuildService.buildCoreModules(idempiereRoot, coreDirs)) {
-                changed.stream().filter(WatchedBundle::coreModule).forEach(compiled::add);
+                compiled.addAll(coreBundles);
             } else {
+                for (WatchedBundle cb : coreBundles) {
+                    watchStateService.updateBundleState(config, cb.symbolicName(), "FAILED", "Core module compilation failed");
+                }
                 System.err.println("[idp watch] Core module compilation failed; skipping OSGi reload.");
             }
         }
 
         for (WatchedBundle ext : external) {
+            watchStateService.updateBundleState(config, ext.symbolicName(), "BUILDING", "Compiling plugin...");
             System.out.println("\n[idp watch] Change detected in " + ext.symbolicName() + "; compiling...");
             if (bundleBuildService.buildExternalPlugin(ext.bundleDir(), idempiereRoot)) {
                 compiled.add(ext);
             } else {
+                watchStateService.updateBundleState(config, ext.symbolicName(), "FAILED", "Plugin compilation failed");
                 System.err.println("[idp watch] Compilation failed for " + ext.symbolicName() + "; skipping OSGi reload.");
             }
         }
@@ -205,6 +226,9 @@ public class BundleWatchService {
             return;
         }
         if (!osgiConsoleClient.isReachable(consoleHost, consolePort)) {
+            for (WatchedBundle b : compiled) {
+                watchStateService.updateBundleState(config, b.symbolicName(), "SUCCESS", "Compiled (OSGi console offline)");
+            }
             System.err.println("[idp watch] OSGi console not reachable on " + consoleHost + ":" + consolePort);
             return;
         }
@@ -218,6 +242,7 @@ public class BundleWatchService {
                                 || b.name().startsWith(bundle.symbolicName() + "_"))
                         .toList();
                 if (matches.isEmpty()) {
+                    watchStateService.updateBundleState(config, bundle.symbolicName(), "FAILED", "Bundle not installed in Equinox");
                     System.out.println("[idp watch] Bundle not found in Equinox: " + bundle.symbolicName());
                     continue;
                 }
@@ -229,8 +254,12 @@ public class BundleWatchService {
                         .filter(b -> b.id() == id)
                         .toList();
                 String state = after.isEmpty() ? "UNKNOWN" : after.get(0).state();
+                String buildStatus = "INSTALLED".equalsIgnoreCase(state) ? "FAILED" : "SUCCESS";
+                watchStateService.updateBundleState(
+                        config, bundle.symbolicName(), buildStatus, "Compiled & reloaded (id=" + id + ") -> [" + state + "]");
                 System.out.println("[idp watch] Reloaded " + bundle.symbolicName() + " (id=" + id + ") -> [" + state + "]");
             } catch (Exception e) {
+                watchStateService.updateBundleState(config, bundle.symbolicName(), "FAILED", "Reload error: " + e.getMessage());
                 System.err.println("[idp watch] Failed to reload " + bundle.symbolicName() + ": " + e.getMessage());
             }
         }

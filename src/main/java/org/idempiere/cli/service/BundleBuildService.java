@@ -4,6 +4,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.idempiere.cli.util.CliDefaults;
 
+import java.io.Closeable;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -28,6 +30,9 @@ public class BundleBuildService {
     @Inject
     OsgiManifestReader manifestReader;
 
+    @Inject
+    WatchStateService watchStateService;
+
     /**
      * Compiles a single external plugin directory using Maven/Tycho.
      * Falls back to iDempiere's {@code ./mvnw} if the plugin repository does not include a wrapper.
@@ -50,17 +55,26 @@ public class BundleBuildService {
             cmd.add("-am");
         }
 
-        System.out.println("Building plugin: " + normalizedPlugin.getFileName());
-        int exit = processRunner.runLiveInDirWithTimeout(
-                mavenRoot, null, CliDefaults.TIMEOUT_LONG, cmd.toArray(String[]::new));
-        if (exit != 0) {
-            // Retry online in case local Tycho/p2 cache was not warm
-            cmd.remove("-o");
-            System.out.println("Offline build failed; retrying online...");
-            exit = processRunner.runLiveInDirWithTimeout(
+        String lockKey = manifestReader.read(normalizedPlugin)
+                .map(OsgiManifestReader.BundleMetadata::symbolicName)
+                .orElse(normalizedPlugin.getFileName().toString());
+
+        try (Closeable ignoredLock = acquireLockSafely(idempiereRoot, lockKey)) {
+            System.out.println("Building plugin: " + normalizedPlugin.getFileName());
+            int exit = processRunner.runLiveInDirWithTimeout(
                     mavenRoot, null, CliDefaults.TIMEOUT_LONG, cmd.toArray(String[]::new));
+            if (exit != 0) {
+                // Retry online in case local Tycho/p2 cache was not warm
+                cmd.remove("-o");
+                System.out.println("Offline build failed; retrying online...");
+                exit = processRunner.runLiveInDirWithTimeout(
+                        mavenRoot, null, CliDefaults.TIMEOUT_LONG, cmd.toArray(String[]::new));
+            }
+            return exit == 0;
+        } catch (IOException e) {
+            System.err.println("Error acquiring build lock: " + e.getMessage());
+            return false;
         }
-        return exit == 0;
     }
 
     /**
@@ -82,17 +96,30 @@ public class BundleBuildService {
         cmd.add("-pl");
         cmd.add(String.join(",", reactorModules));
 
-        System.out.println("Building core module(s): " + String.join(", ",
-                moduleDirs.stream().map(p -> p.getFileName().toString()).toList()));
-        int exit = processRunner.runLiveInDirWithTimeout(
-                normalizedRoot, null, CliDefaults.TIMEOUT_LONG, cmd.toArray(String[]::new));
-        if (exit != 0) {
-            cmd.remove("-o");
-            System.out.println("Offline build failed; retrying online...");
-            exit = processRunner.runLiveInDirWithTimeout(
+        try (Closeable ignoredLock = acquireLockSafely(normalizedRoot, "idempiere-core")) {
+            System.out.println("Building core module(s): " + String.join(", ",
+                    moduleDirs.stream().map(p -> p.getFileName().toString()).toList()));
+            int exit = processRunner.runLiveInDirWithTimeout(
                     normalizedRoot, null, CliDefaults.TIMEOUT_LONG, cmd.toArray(String[]::new));
+            if (exit != 0) {
+                cmd.remove("-o");
+                System.out.println("Offline build failed; retrying online...");
+                exit = processRunner.runLiveInDirWithTimeout(
+                        normalizedRoot, null, CliDefaults.TIMEOUT_LONG, cmd.toArray(String[]::new));
+            }
+            return exit == 0;
+        } catch (IOException e) {
+            System.err.println("Error acquiring core build lock: " + e.getMessage());
+            return false;
         }
-        return exit == 0;
+    }
+
+    private Closeable acquireLockSafely(Path lockRoot, String lockKey) throws IOException {
+        if (watchStateService == null) {
+            return () -> {
+            };
+        }
+        return watchStateService.acquireBuildLock(lockRoot, lockKey);
     }
 
     /**
