@@ -27,7 +27,13 @@ It complements iDempiere runtime/Application Dictionary tooling; it does not rep
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/devcoffee/idempiere-cli/main/install.sh | bash
-idempiere-cli doctor
+idempiere-cli doctor   # or short alias: idp doctor
+```
+
+From a local clone (builds and installs both `idempiere-cli` and `idp` into `~/.local/bin`):
+
+```bash
+./scripts/install-local.sh
 ```
 
 Manual binaries: [GitHub Releases](https://github.com/devcoffee/idempiere-cli/releases)  
