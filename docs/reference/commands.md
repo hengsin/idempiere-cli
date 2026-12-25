@@ -24,6 +24,8 @@ Java preflight is branch-aware:
 
 ```bash
 idempiere-cli setup-dev-env --with-docker
+idempiere-cli setup-dev-env --ide=vscode --with-docker --non-interactive
+idempiere-cli setup-dev-env --ide=zed --with-docker --non-interactive
 idempiere-cli setup-dev-env --db=oracle --with-docker
 idempiere-cli setup-dev-env --with-docker --skip-workspace --non-interactive
 ```
@@ -110,6 +112,7 @@ Launch iDempiere Equinox from an ephemeral, non-mutating overlay defined in `ide
 
 ```bash
 idempiere-cli dev --debug
+idempiere-cli dev --debug --watch
 idempiere-cli dev --config ./idempiere.dev.yaml --debug --dry-run
 idempiere-cli dev --build --debug --suspend --clean
 ```
@@ -120,6 +123,32 @@ Compile and reload an OSGi bundle in a running Equinox dev server via the OSGi c
 ```bash
 idempiere-cli reload --status
 idempiere-cli reload org.idempiere.mcp.server --build
+```
+
+### `osgi`
+Run any Equinox/Gogo console command against a running dev instance over telnet (handles RFC 1091 `TTYPE` negotiation automatically).
+
+```bash
+idempiere-cli osgi ss rest
+idempiere-cli osgi diag 390
+```
+
+### `rest`
+Protocol-aware helpers for local iDempiere REST API development.
+
+```bash
+idempiere-cli rest token -u SuperUser -p System --client GardenWorld
+eval $(idempiere-cli rest token --export)
+idempiere-cli rest token --json
+```
+
+### `mcp`
+Protocol-aware helpers for local iDempiere MCP Server inspection.
+
+```bash
+idempiere-cli mcp inspect
+idempiere-cli mcp inspect --with-token --client GardenWorld
+idempiere-cli mcp inspect --dry-run
 ```
 
 ### `ide`

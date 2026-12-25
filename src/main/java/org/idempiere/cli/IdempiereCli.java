@@ -17,8 +17,11 @@ import org.idempiere.cli.commands.IdeCommand;
 import org.idempiere.cli.commands.ImportWorkspaceCommand;
 import org.idempiere.cli.commands.InfoCommand;
 import org.idempiere.cli.commands.InitCommand;
+import org.idempiere.cli.commands.McpCommand;
 import org.idempiere.cli.commands.MigrateCommand;
+import org.idempiere.cli.commands.OsgiCommand;
 import org.idempiere.cli.commands.ReloadCommand;
+import org.idempiere.cli.commands.RestCommand;
 import org.idempiere.cli.commands.SetupDevEnvCommand;
 import org.idempiere.cli.commands.SkillsCommand;
 import org.idempiere.cli.commands.TestCommand;
@@ -42,8 +45,11 @@ import picocli.CommandLine.Command;
                 DeployCommand.class,
                 DevCommand.class,
                 ReloadCommand.class,
+                OsgiCommand.class,
                 IdeCommand.class,
                 TestCommand.class,
+                RestCommand.class,
+                McpCommand.class,
                 MigrateCommand.class,
                 DepsCommand.class,
                 DistCommand.class,

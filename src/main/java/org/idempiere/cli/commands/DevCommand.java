@@ -3,6 +3,7 @@ package org.idempiere.cli.commands;
 import jakarta.inject.Inject;
 import org.idempiere.cli.model.DevConfig;
 import org.idempiere.cli.service.BundleBuildService;
+import org.idempiere.cli.service.BundleWatchService;
 import org.idempiere.cli.service.DevConfigService;
 import org.idempiere.cli.service.EquinoxOverlayService;
 import org.idempiere.cli.service.OsgiConsoleClient;
@@ -11,6 +12,7 @@ import org.idempiere.cli.util.ExitCodes;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 
+import java.io.Closeable;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -54,6 +56,9 @@ public class DevCommand implements Callable<Integer> {
     @Option(names = {"--no-diag"}, description = "Skip automated post-boot OSGi diag check")
     boolean noDiag;
 
+    @Option(names = {"--watch"}, description = "Watch local source plugins and coreOverrides, auto-compiling and reloading on edits")
+    boolean watch;
+
     @Inject
     DevConfigService devConfigService;
 
@@ -68,6 +73,9 @@ public class DevCommand implements Callable<Integer> {
 
     @Inject
     BundleBuildService bundleBuildService;
+
+    @Inject
+    BundleWatchService bundleWatchService;
 
     @Override
     public Integer call() {
@@ -136,16 +144,25 @@ public class DevCommand implements Callable<Integer> {
 
             // Automated post-boot OSGi diag check
             int consolePort = config.getRuntime().getOsgiConsolePort();
+            String consoleHost = config.getRuntime().getOsgiConsoleHost();
             if (!noDiag && consolePort > 0) {
                 Set<String> expectedBsns = collectExpectedBsns(config, runtime);
                 Thread diagThread = new Thread(
-                        () -> runPostBootDiag(config.getRuntime().getOsgiConsoleHost(), consolePort, expectedBsns, process),
+                        () -> runPostBootDiag(consoleHost, consolePort, expectedBsns, process),
                         "idempiere-osgi-diag");
                 diagThread.setDaemon(true);
                 diagThread.start();
             }
 
+            Closeable watcher = null;
+            if (watch) {
+                watcher = bundleWatchService.startWatching(config, runtime, consoleHost, consolePort, process);
+            }
+
             int exitCode = process.waitFor();
+            if (watcher != null) {
+                watcher.close();
+            }
             try {
                 Runtime.getRuntime().removeShutdownHook(shutdownHook);
             } catch (IllegalStateException ignored) {

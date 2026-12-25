@@ -7,6 +7,7 @@ public class SetupConfig {
 
     private Path sourceDir;
     private Path eclipseDir;
+    private String ide = "eclipse";
     private String branch = CliDefaults.GIT_BRANCH;
     private String repositoryUrl = CliDefaults.IDEMPIERE_REPO_URL;
     private String dbType = CliDefaults.DB_TYPE;
@@ -48,6 +49,18 @@ public class SetupConfig {
 
     public void setEclipseDir(Path eclipseDir) {
         this.eclipseDir = eclipseDir;
+    }
+
+    public String getIde() {
+        return ide != null && !ide.isBlank() ? ide : "eclipse";
+    }
+
+    public void setIde(String ide) {
+        this.ide = ide;
+    }
+
+    public boolean isEclipseIde() {
+        return "eclipse".equalsIgnoreCase(getIde());
     }
 
     public String getBranch() {

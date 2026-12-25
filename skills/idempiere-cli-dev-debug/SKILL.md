@@ -58,11 +58,14 @@ idempiere-cli dev --debug --dry-run
 # Launch Equinox with JDWP on port 5005, stretched Jetty idle timeouts, and post-boot OSGi diag
 idempiere-cli dev --debug
 
+# Watch local source plugins and coreOverrides for live auto-compile + OSGi reload
+idempiere-cli dev --debug --watch
+
 # Compile local source plugins before booting, suspend for early Activator breakpoints
 idempiere-cli dev --build --debug --suspend
 ```
 
-## 4. Reload Changed Bundles or Inspect OSGi Health
+## 4. Reload Changed Bundles or Query OSGi Console
 
 ```bash
 # Check bundle health and run diag on any INSTALLED bundles
@@ -70,9 +73,23 @@ idempiere-cli reload --status
 
 # Compile and OSGi update/refresh a single bundle without restarting Equinox
 idempiere-cli reload org.idempiere.mcp.server --build
+
+# Execute ad-hoc Equinox/Gogo commands
+idempiere-cli osgi ss mcp
+idempiere-cli osgi diag 390
 ```
 
-## 5. Run Headless Unit Tests (with Optional Debugger Attach)
+## 5. REST Token & MCP Inspector Helpers
+
+```bash
+# Obtain a scoped REST JWT bearer token (auto-detects local Jetty HTTP port)
+eval $(idempiere-cli rest token --client GardenWorld --export)
+
+# Wait for /mcp/ readiness and launch @modelcontextprotocol/inspector
+idempiere-cli mcp inspect --with-token
+```
+
+## 6. Run Headless Unit Tests (with Optional Debugger Attach)
 
 ```bash
 # Run a single core JUnit/OSGi test

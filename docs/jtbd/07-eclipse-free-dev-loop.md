@@ -74,8 +74,8 @@ idempiere-cli dev --debug --dry-run
 Boot Equinox from the ephemeral overlay under `.idp/runtime/<profile>/` (the base iDempiere product is never modified):
 
 ```bash
-# Normal debug launch (JDWP on 5005, stretched Jetty idle timeouts, post-boot OSGi diag)
-idempiere-cli dev --debug
+# Launch with JDWP, stretched Jetty idle timeouts, post-boot OSGi diag, and live watch-compile-reload
+idempiere-cli dev --debug --watch
 
 # Compile local source plugins before booting and wait for debugger at startup (Activator breakpoints)
 idempiere-cli dev --build --debug --suspend
@@ -86,11 +86,11 @@ idempiere-cli dev --debug --clean
 
 Once Equinox starts, `dev` connects to the Equinox Gogo console (`localhost:12612`), verifies all declared plugins and `coreOverrides`, and automatically runs `diag <id>` on any bundle stuck in `INSTALLED`.
 
-## 4. Edit, Compile, and Reload Bundles
+## 4. Edit, Compile, Reload, and OSGi Console
 
 For method-body edits while attached via JDWP, your editor's Hot Code Replace updates running classes in place.
 
-For structural changes (`MANIFEST.MF`, `OSGI-INF`, new classes, or edits made by AI agents on disk):
+For structural changes (`MANIFEST.MF`, `OSGI-INF`, new classes, or edits made by AI agents on disk), either run with `dev --watch` or trigger reload manually:
 
 ```bash
 # Compile a single bundle and trigger OSGi update + refresh + start + diag
@@ -98,9 +98,26 @@ idempiere-cli reload org.idempiere.mcp.server --build
 
 # Check overall bundle health and diagnose any unresolved bundles
 idempiere-cli reload --status
+
+# Run any ad-hoc Equinox/Gogo command without manual telnet negotiation
+idempiere-cli osgi ss mcp
+idempiere-cli osgi diag 390
 ```
 
-## 5. Run Headless Unit Tests (with Optional Debugger Attach)
+## 5. REST & MCP Debugging Helpers
+
+```bash
+# Obtain a scoped REST JWT bearer token (two-step POST + PUT /api/v1/auth/tokens)
+eval $(idempiere-cli rest token -u SuperUser -p System --client GardenWorld --export)
+
+# Or print structured JSON with clientId/roleId/organizationId
+idempiere-cli rest token --json
+
+# Wait for local /mcp/ readiness and launch @modelcontextprotocol/inspector
+idempiere-cli mcp inspect --with-token
+```
+
+## 6. Run Headless Unit Tests (with Optional Debugger Attach)
 
 Run JUnit/OSGi tests in `org.idempiere.test` (automatically supplying the required 25-module Tycho `-pl` reactor list) or in a plugin repository:
 
