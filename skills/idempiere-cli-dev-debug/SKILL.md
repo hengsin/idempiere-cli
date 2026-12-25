@@ -1,0 +1,83 @@
+---
+name: idempiere-cli-dev-debug
+description: Run, debug, reload, test, and sync IDE classpaths for iDempiere core and multi-plugin stacks without Eclipse PDE using idempiere-cli dev, reload, ide, and test commands.
+---
+
+# iDempiere Eclipse-Free Dev & Debug Loop
+
+Use `idempiere-cli` to run and debug iDempiere Equinox and multi-plugin stacks (for example core + `idempiere-rest` + `idempiere-mcp`) from the terminal and attach from VS Code, Antigravity, Zed, or Neovim without Eclipse PDE.
+
+## 1. Define `idempiere.dev.yaml`
+
+```yaml
+runtime:
+  idempiere: ../idempiere
+  jdwp:
+    port: 5005
+    suspend: false
+  osgiConsolePort: 12612
+
+# Optional: mount modified core bundles live over the built product
+# coreOverrides:
+#   - auto
+
+plugins:
+  # Prebuilt p2 repository artifact (attaches sibling *-sources.jar during ide sync)
+  - id: com.trekglobal.idempiere.rest.api
+    source: p2:file://../idempiere-rest/com.trekglobal.idempiere.extensions.p2/target/repository
+    startLevel: 5
+    autoStart: true
+
+  # Local source plugin (live classes mounted via dev.properties)
+  - id: org.idempiere.mcp.server
+    path: ../../idempiere-master/idempiere-mcp/org.idempiere.mcp.server
+    startLevel: 5
+    autoStart: true
+
+env:
+  MCP_CORS_ORIGIN: "*"
+```
+
+## 2. Synchronize JDT LS Classpaths and Editor Debug Configs
+
+```bash
+# Generates JDT LS .classpath (backing up originals in .idp/backups/),
+# .vscode/launch.json, .zed/debug.json, and idempiere-dev.code-workspace
+idempiere-cli ide sync
+
+# Restore pristine PDE .classpath files before committing tracked repos
+idempiere-cli ide restore
+```
+
+## 3. Boot Equinox with JDWP and Automated OSGi Diagnostics
+
+```bash
+# Dry-run: generate ephemeral .idp/runtime/<profile>/ overlay and inspect launch command
+idempiere-cli dev --debug --dry-run
+
+# Launch Equinox with JDWP on port 5005, stretched Jetty idle timeouts, and post-boot OSGi diag
+idempiere-cli dev --debug
+
+# Compile local source plugins before booting, suspend for early Activator breakpoints
+idempiere-cli dev --build --debug --suspend
+```
+
+## 4. Reload Changed Bundles or Inspect OSGi Health
+
+```bash
+# Check bundle health and run diag on any INSTALLED bundles
+idempiere-cli reload --status
+
+# Compile and OSGi update/refresh a single bundle without restarting Equinox
+idempiere-cli reload org.idempiere.mcp.server --build
+```
+
+## 5. Run Headless Unit Tests (with Optional Debugger Attach)
+
+```bash
+# Run a single core JUnit/OSGi test
+idempiere-cli test PoExporterTest#testMethod
+
+# Suspend test JVM on JDWP port 5006 so VS Code / Zed can attach
+idempiere-cli test PoExporterTest --debug
+```

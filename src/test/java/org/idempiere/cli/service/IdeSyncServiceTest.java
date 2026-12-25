@@ -1,0 +1,136 @@
+package org.idempiere.cli.service;
+
+import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
+import org.idempiere.cli.model.DevConfig;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+@QuarkusTest
+class IdeSyncServiceTest {
+
+    @Inject
+    DevConfigService devConfigService;
+
+    @Inject
+    IdeSyncService ideSyncService;
+
+    @Test
+    void testSyncAndRestoreClasspathAndEditorConfigs(@TempDir Path tempDir) throws IOException {
+        Path idempiereRoot = tempDir.resolve("idempiere");
+        Path productDir = idempiereRoot.resolve("org.idempiere.p2/target/products/org.adempiere.server.product/linux/gtk/x86_64");
+        Path pluginsDir = productDir.resolve("plugins");
+        Files.createDirectories(pluginsDir);
+        Files.createDirectories(productDir.resolve("configuration/org.eclipse.equinox.simpleconfigurator"));
+        Files.writeString(productDir.resolve("configuration/org.eclipse.equinox.simpleconfigurator/bundles.info"),
+                "#version=1\n", StandardCharsets.UTF_8);
+        Files.writeString(productDir.resolve("configuration/config.ini"), "osgi.checkConfiguration=true\n",
+                StandardCharsets.UTF_8);
+
+        OsgiManifestReaderTest.createJarWithManifest(
+                pluginsDir.resolve("org.eclipse.equinox.launcher_1.6.500.jar"),
+                "Manifest-Version: 1.0\nBundle-SymbolicName: org.eclipse.equinox.launcher\nBundle-Version: 1.6.500\n");
+        OsgiManifestReaderTest.createJarWithManifest(
+                pluginsDir.resolve("org.eclipse.osgi_3.18.500.jar"),
+                "Manifest-Version: 1.0\nBundle-SymbolicName: org.eclipse.osgi\nBundle-Version: 3.18.500\n"
+                        + "Export-Package: org.osgi.framework;version=\"1.10.0\"\n");
+        Path baseJar = OsgiManifestReaderTest.createJarWithManifest(
+                pluginsDir.resolve("org.adempiere.base_14.0.0.jar"),
+                "Manifest-Version: 1.0\nBundle-SymbolicName: org.adempiere.base\nBundle-Version: 14.0.0\n");
+        Path gsonJar = OsgiManifestReaderTest.createJarWithManifest(
+                pluginsDir.resolve("com.google.gson_2.9.0.jar"),
+                "Manifest-Version: 1.0\nBundle-SymbolicName: com.google.gson\nBundle-Version: 2.9.0\n"
+                        + "Export-Package: com.google.gson;version=\"2.9.0\"\n");
+        Path servletHostJar = OsgiManifestReaderTest.createJarWithManifest(
+                pluginsDir.resolve("org.eclipse.jetty.servlet-api_4.0.6.jar"),
+                "Manifest-Version: 1.0\nBundle-SymbolicName: org.eclipse.jetty.servlet-api\nBundle-Version: 4.0.6\n");
+        OsgiManifestReaderTest.createJarWithManifest(
+                pluginsDir.resolve("org.eclipse.jetty.servlet-api.capability_4.0.6.jar"),
+                "Manifest-Version: 1.0\nBundle-SymbolicName: org.eclipse.jetty.servlet-api.capability\nBundle-Version: 4.0.6\n"
+                        + "Fragment-Host: org.eclipse.jetty.servlet-api\n"
+                        + "Export-Package: javax.servlet.http;version=\"4.0.6\"\n");
+
+        // Provide a workspace -sources.jar for org.adempiere.base
+        Path baseModule = idempiereRoot.resolve("org.adempiere.base");
+        Files.createDirectories(baseModule.resolve("META-INF"));
+        Files.createDirectories(baseModule.resolve("target"));
+        Files.writeString(baseModule.resolve("META-INF/MANIFEST.MF"),
+                "Manifest-Version: 1.0\nBundle-SymbolicName: org.adempiere.base\nBundle-Version: 14.0.0.qualifier\n");
+        Path baseSourcesJar = baseModule.resolve("target/org.adempiere.base-14.0.0-SNAPSHOT-sources.jar");
+        Files.writeString(baseSourcesJar, "fake-zip");
+
+        // Local plugin with PDE .classpath
+        Path pluginDir = tempDir.resolve("my-plugin");
+        Files.createDirectories(pluginDir.resolve("META-INF"));
+        Files.createDirectories(pluginDir.resolve("src"));
+        Files.writeString(pluginDir.resolve("META-INF/MANIFEST.MF"), """
+                Manifest-Version: 1.0
+                Bundle-SymbolicName: org.example.myplugin
+                Bundle-Version: 1.0.0.qualifier
+                Require-Bundle: org.adempiere.base
+                Import-Package: com.google.gson;version="[2.9.0,3.0.0)",
+                 javax.servlet.http;version="[4.0.0,5.0.0)",
+                 org.osgi.framework;version="1.3.0"
+                """, StandardCharsets.UTF_8);
+
+        String originalClasspath = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <classpath>
+                \t<classpathentry kind="con" path="org.eclipse.jdt.launching.JRE_CONTAINER"/>
+                \t<classpathentry kind="con" path="org.eclipse.pde.core.requiredPlugins"/>
+                \t<classpathentry kind="src" path="src"/>
+                \t<classpathentry kind="output" path="target/classes"/>
+                </classpath>
+                """;
+        Path classpathFile = pluginDir.resolve(".classpath");
+        Files.writeString(classpathFile, originalClasspath, StandardCharsets.UTF_8);
+
+        Path devYaml = tempDir.resolve("idempiere.dev.yaml");
+        Files.writeString(devYaml, """
+                runtime:
+                  idempiere: ./idempiere
+                  jdwp:
+                    port: 5005
+                plugins:
+                  - id: org.example.myplugin
+                    path: ./my-plugin
+                """, StandardCharsets.UTF_8);
+
+        DevConfig config = devConfigService.load(devYaml);
+        DevConfigService.ResolvedRuntime runtime = devConfigService.resolveRuntime(config);
+
+        IdeSyncService.SyncResult syncResult = ideSyncService.sync(config, runtime, "all", "idempiere-dev.code-workspace");
+
+        assertEquals(1, syncResult.syncedClasspaths().size());
+        assertTrue(syncResult.unresolvedDependencies().isEmpty(),
+                "Expected all dependencies resolved, got: " + syncResult.unresolvedDependencies());
+
+        String syncedXml = Files.readString(classpathFile, StandardCharsets.UTF_8);
+        assertFalse(syncedXml.contains("org.eclipse.pde.core.requiredPlugins"));
+        assertTrue(syncedXml.contains(baseJar.toAbsolutePath().toString()));
+        assertTrue(syncedXml.contains("sourcepath=\"" + baseSourcesJar.toAbsolutePath() + "\""));
+        assertTrue(syncedXml.contains(gsonJar.toAbsolutePath().toString()));
+        assertTrue(syncedXml.contains(servletHostJar.toAbsolutePath().toString()),
+                "Fragment-Host JAR must be included when a fragment exports an imported package");
+        assertTrue(Files.isRegularFile(pluginDir.resolve(".project")));
+
+        // Verify generated VS Code, Zed, and workspace files
+        assertTrue(Files.isRegularFile(tempDir.resolve(".vscode/launch.json")));
+        assertTrue(Files.isRegularFile(tempDir.resolve(".zed/debug.json")));
+        assertTrue(Files.isRegularFile(tempDir.resolve("idempiere-dev.code-workspace")));
+        assertTrue(Files.readString(tempDir.resolve(".vscode/launch.json")).contains("5005"));
+        assertTrue(Files.readString(tempDir.resolve(".zed/debug.json")).contains("5005"));
+
+        // Verify restore brings back exact original PDE .classpath
+        IdeSyncService.RestoreResult restoreResult = ideSyncService.restore(config);
+        assertEquals(1, restoreResult.restoredFiles().size());
+        assertEquals(originalClasspath, Files.readString(classpathFile, StandardCharsets.UTF_8));
+    }
+}

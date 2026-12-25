@@ -1,0 +1,167 @@
+package org.idempiere.cli.service;
+
+import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
+import org.idempiere.cli.model.DevConfig;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+@QuarkusTest
+class DevConfigAndOverlayTest {
+
+    @Inject
+    DevConfigService devConfigService;
+
+    @Inject
+    EquinoxOverlayService overlayService;
+
+    @Test
+    void testBuildOverlayMergesP2SourceAndCoreOverrideWithoutMutatingBase(@TempDir Path tempDir) throws IOException {
+        // 1. Create fake iDempiere core checkout + built server product
+        Path idempiereRoot = tempDir.resolve("idempiere");
+        Path productDir = idempiereRoot.resolve("org.idempiere.p2/target/products/org.adempiere.server.product/linux/gtk/x86_64");
+        Path pluginsDir = productDir.resolve("plugins");
+        Path simpleCfgDir = productDir.resolve("configuration/org.eclipse.equinox.simpleconfigurator");
+        Files.createDirectories(pluginsDir);
+        Files.createDirectories(simpleCfgDir);
+        Files.createDirectories(idempiereRoot.resolve("jettyhome/etc"));
+        Files.writeString(idempiereRoot.resolve("hazelcast.xml"), "<hazelcast/>");
+
+        OsgiManifestReaderTest.createJarWithManifest(
+                pluginsDir.resolve("org.eclipse.equinox.launcher_1.6.500.jar"),
+                "Manifest-Version: 1.0\nBundle-SymbolicName: org.eclipse.equinox.launcher\nBundle-Version: 1.6.500\n");
+        OsgiManifestReaderTest.createJarWithManifest(
+                pluginsDir.resolve("org.eclipse.osgi_3.18.500.jar"),
+                "Manifest-Version: 1.0\nBundle-SymbolicName: org.eclipse.osgi\nBundle-Version: 3.18.500\n");
+        OsgiManifestReaderTest.createJarWithManifest(
+                pluginsDir.resolve("org.adempiere.base_14.0.0.jar"),
+                "Manifest-Version: 1.0\nBundle-SymbolicName: org.adempiere.base\nBundle-Version: 14.0.0\n");
+        OsgiManifestReaderTest.createJarWithManifest(
+                pluginsDir.resolve("org.eclipse.equinox.console_1.4.500.jar"),
+                "Manifest-Version: 1.0\nBundle-SymbolicName: org.eclipse.equinox.console\nBundle-Version: 1.4.500\n");
+
+        String originalBundlesInfo = """
+                #encoding=UTF-8
+                #version=1
+                org.eclipse.osgi,3.18.500,plugins/org.eclipse.osgi_3.18.500.jar,-1,true
+                org.adempiere.base,14.0.0,plugins/org.adempiere.base_14.0.0.jar,4,false
+                org.eclipse.equinox.console,1.4.500,plugins/org.eclipse.equinox.console_1.4.500.jar,4,false
+                """;
+        Path baseBundlesInfo = simpleCfgDir.resolve("bundles.info");
+        Files.writeString(baseBundlesInfo, originalBundlesInfo, StandardCharsets.UTF_8);
+
+        Files.writeString(productDir.resolve("configuration/config.ini"), """
+                osgi.framework=file\\:plugins/org.eclipse.osgi_3.18.500.jar
+                osgi.bundles=reference\\:file\\:org.eclipse.equinox.simpleconfigurator_1.4.300.jar@1\\:start
+                org.eclipse.equinox.simpleconfigurator.configUrl=file\\:org.eclipse.equinox.simpleconfigurator/bundles.info
+                osgi.checkConfiguration=true
+                """, StandardCharsets.UTF_8);
+
+        // Local core module override (org.adempiere.base)
+        Path baseSrcModule = idempiereRoot.resolve("org.adempiere.base");
+        Files.createDirectories(baseSrcModule.resolve("META-INF"));
+        Files.createDirectories(baseSrcModule.resolve("target/classes"));
+        Files.writeString(baseSrcModule.resolve("META-INF/MANIFEST.MF"), """
+                Manifest-Version: 1.0
+                Bundle-SymbolicName: org.adempiere.base
+                Bundle-Version: 14.0.0.qualifier
+                Bundle-ClassPath: ., lib/bsh.jar
+                """, StandardCharsets.UTF_8);
+
+        // 2. Create fake p2 repo (REST plugin + transitive lib + source bundle that must be skipped)
+        Path restP2 = tempDir.resolve("idempiere-rest/p2/repository/plugins");
+        Files.createDirectories(restP2);
+        OsgiManifestReaderTest.createJarWithManifest(
+                restP2.resolve("com.trekglobal.idempiere.rest.api_1.0.0.jar"),
+                "Manifest-Version: 1.0\nBundle-SymbolicName: com.trekglobal.idempiere.rest.api\nBundle-Version: 1.0.0\n");
+        OsgiManifestReaderTest.createJarWithManifest(
+                restP2.resolve("org.example.extra.lib_2.1.0.jar"),
+                "Manifest-Version: 1.0\nBundle-SymbolicName: org.example.extra.lib\nBundle-Version: 2.1.0\n");
+        OsgiManifestReaderTest.createJarWithManifest(
+                restP2.resolve("org.example.extra.lib.source_2.1.0.jar"),
+                "Manifest-Version: 1.0\nBundle-SymbolicName: org.example.extra.lib.source\nBundle-Version: 2.1.0\n"
+                        + "Eclipse-SourceBundle: org.example.extra.lib;version=\"2.1.0\"\n");
+
+        // 3. Create fake local source plugin (MCP server)
+        Path mcpPlugin = tempDir.resolve("idempiere-mcp/org.idempiere.mcp.server");
+        Files.createDirectories(mcpPlugin.resolve("META-INF"));
+        Files.createDirectories(mcpPlugin.resolve("target/classes"));
+        Files.writeString(mcpPlugin.resolve("META-INF/MANIFEST.MF"), """
+                Manifest-Version: 1.0
+                Bundle-SymbolicName: org.idempiere.mcp.server
+                Bundle-Version: 1.0.0.qualifier
+                Require-Bundle: org.adempiere.base
+                """, StandardCharsets.UTF_8);
+
+        // 4. Write idempiere.dev.yaml
+        Path devYaml = tempDir.resolve("idempiere.dev.yaml");
+        Files.writeString(devYaml, """
+                runtime:
+                  idempiere: ./idempiere
+                  jdwp:
+                    port: 5005
+                    suspend: false
+                  osgiConsolePort: 12612
+                coreOverrides:
+                  - org.adempiere.base
+                plugins:
+                  - id: com.trekglobal.idempiere.rest.api
+                    source: p2:file://./idempiere-rest/p2/repository
+                    startLevel: 5
+                    autoStart: true
+                  - id: org.idempiere.mcp.server
+                    path: ./idempiere-mcp/org.idempiere.mcp.server
+                    startLevel: 5
+                    autoStart: true
+                env:
+                  MCP_CORS_ORIGIN: "*"
+                """, StandardCharsets.UTF_8);
+
+        DevConfig config = devConfigService.load(devYaml);
+        DevConfigService.ResolvedRuntime runtime = devConfigService.resolveRuntime(config);
+        assertEquals(idempiereRoot.toAbsolutePath().normalize(), runtime.workDir());
+
+        EquinoxOverlayService.OverlayResult overlay = overlayService.buildOverlay(config, runtime);
+
+        // Verify base product bundles.info was NOT mutated
+        assertEquals(originalBundlesInfo, Files.readString(baseBundlesInfo, StandardCharsets.UTF_8));
+
+        // Verify overlay bundles.info
+        String biText = Files.readString(overlay.bundlesInfoPath(), StandardCharsets.UTF_8);
+        assertTrue(biText.contains("org.eclipse.equinox.console,1.4.500,"), "Console bundle should be present");
+        assertTrue(biText.contains("org.eclipse.equinox.console,1.4.500,"
+                + EquinoxOverlayService.toEquinoxFileUri(pluginsDir.resolve("org.eclipse.equinox.console_1.4.500.jar"), false)
+                + ",4,true"), "Console bundle should be auto-started when osgiConsolePort > 0");
+        assertTrue(biText.contains("com.trekglobal.idempiere.rest.api,1.0.0,"), "REST plugin should be added");
+        assertTrue(biText.contains(",5,true"), "Declared plugins should start at level 5 autoStart=true");
+        assertTrue(biText.contains("org.example.extra.lib,2.1.0,"), "Net-new transitive p2 bundle should be added");
+        assertFalse(biText.contains("org.example.extra.lib.source"), "Source bundles must be excluded from bundles.info");
+        assertTrue(biText.contains("org.adempiere.base,14.0.0.qualifier,"
+                + EquinoxOverlayService.toEquinoxFileUri(baseSrcModule, true)), "Core override should replace JAR with local dir");
+        assertTrue(biText.contains("org.idempiere.mcp.server,1.0.0.qualifier,"
+                + EquinoxOverlayService.toEquinoxFileUri(mcpPlugin, true) + ",5,true"));
+
+        // Verify dev.properties
+        String devProps = Files.readString(overlay.devPropertiesPath(), StandardCharsets.UTF_8);
+        assertTrue(devProps.contains("org.adempiere.base=target/classes,lib/bsh.jar"));
+        assertTrue(devProps.contains("org.idempiere.mcp.server=target/classes"));
+
+        // Verify launch command in debug mode
+        List<String> cmd = overlayService.buildLaunchCommand(config, runtime, overlay, true, true, 5005, true);
+        String joined = String.join(" ", cmd);
+        assertTrue(joined.contains("-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=*:5005"));
+        assertTrue(joined.contains("-Djetty.http.idleTimeout=3600000"));
+        assertTrue(joined.contains("-Dosgi.console=localhost:12612"));
+        assertTrue(joined.contains("-configuration " + overlay.configurationDir()));
+        assertTrue(joined.contains("-dev " + overlay.devPropertiesPath().toUri()));
+        assertTrue(joined.contains("-clean"));
+    }
+}
