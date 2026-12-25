@@ -12,7 +12,7 @@ A command-line tool for iDempiere plugin engineering, built with [Quarkus](https
 - environment checks and setup (`doctor`, `setup-dev-env`)
 - scaffolding and component generation (`init`, `add`)
 - quality gates (`validate`, `deps`, `info`)
-- Eclipse-free dev & debug loop (`dev`, `reload`, `ide`, `test`)
+- Eclipse-free dev & debug loop (`dev`, `reload`, `osgi`, `ide`, `test`, `rest`, `mcp`)
 - delivery (`deploy`, `dist`, `migrate`)
 
 It complements iDempiere runtime/Application Dictionary tooling; it does not replace them.

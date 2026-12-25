@@ -8,6 +8,14 @@ Run, reload, test, and debug iDempiere core and multi-plugin stacks (for example
 - Local `idempiere.properties`, `idempiereEnv.properties`, `jettyhome/`, and `hazelcast.xml` configured in the iDempiere checkout
 - Optional plugin checkouts or built p2 repositories
 
+If you are starting on a fresh machine (including headless Linux or SSH servers), you can bootstrap the entire environment without downloading Eclipse:
+
+```bash
+# Bootstrap source, Docker PostgreSQL, starter idempiere.dev.yaml, and VS Code / Zed configs
+idempiere-cli setup-dev-env --ide=vscode --with-docker --non-interactive
+# Alternatives: --ide=zed or --ide=none
+```
+
 ## 1. Create `idempiere.dev.yaml`
 
 Place `idempiere.dev.yaml` in your workspace directory:
