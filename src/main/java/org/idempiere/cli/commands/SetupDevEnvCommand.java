@@ -109,8 +109,11 @@ public class SetupDevEnvCommand implements Callable<Integer> {
     @Option(names = "--skip-workspace", description = "Skip Eclipse workspace setup")
     boolean skipWorkspace;
 
-    @Option(names = "--include-rest", description = "Also clone idempiere-rest repository")
+    @Option(names = "--include-rest", description = "Also clone and build idempiere-rest as a sibling repository")
     boolean includeRest;
+
+    @Option(names = "--include-mcp", description = "Also clone and build idempiere-mcp as a sibling repository")
+    boolean includeMcp;
 
     @Option(names = "--install-copilot", description = "Install GitHub Copilot plugin in Eclipse")
     boolean installCopilot;
@@ -201,6 +204,7 @@ public class SetupDevEnvCommand implements Callable<Integer> {
         config.setSkipDb(skipDb);
         config.setSkipWorkspace(skipWorkspace);
         config.setIncludeRest(includeRest);
+        config.setIncludeMcp(includeMcp);
         config.setInstallCopilot(installCopilot);
         config.setNonInteractive(nonInteractive);
         config.setContinueOnError(continueOnError);

@@ -11,6 +11,8 @@ import org.idempiere.cli.service.EquinoxOverlayService;
 import org.idempiere.cli.service.IdeSyncService;
 import org.idempiere.cli.service.OsgiConsoleClient;
 import org.idempiere.cli.service.OsgiManifestReader;
+import org.idempiere.cli.service.SourceManager;
+import org.idempiere.cli.util.CliDefaults;
 import org.idempiere.cli.util.ExitCodes;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
@@ -39,8 +41,10 @@ import java.util.concurrent.Callable;
         description = "Launch iDempiere Equinox from an ephemeral multi-plugin overlay (no Eclipse PDE required)",
         mixinStandardHelpOptions = true,
         subcommands = {
-                DevCommand.InitSubcommand.class,
-                DevCommand.SetupSubcommand.class
+                DevCommand.CloneSubcommand.class,
+                DevCommand.BuildSubcommand.class,
+                DevCommand.SetupSubcommand.class,
+                DevCommand.InitSubcommand.class
         }
 )
 public class DevCommand implements Callable<Integer> {
@@ -673,6 +677,430 @@ public class DevCommand implements Callable<Integer> {
                 }
             }
             return current;
+        }
+    }
+
+    @Command(
+            name = "clone",
+            description = "Clone (or pull) iDempiere core and optional official plugins (idempiere-rest, idempiere-mcp)",
+            mixinStandardHelpOptions = true
+    )
+    public static class CloneSubcommand implements Callable<Integer> {
+
+        @Option(names = {"--dir"}, description = "Workspace directory where repositories will be cloned (default: current directory)",
+                defaultValue = ".")
+        Path workspaceDir;
+
+        @Option(names = {"--branch"}, description = "iDempiere core Git branch (default: master)",
+                defaultValue = CliDefaults.GIT_BRANCH)
+        String branch;
+
+        @Option(names = {"--repo-url"}, description = "iDempiere core Git repository URL",
+                defaultValue = CliDefaults.IDEMPIERE_REPO_URL)
+        String repoUrl;
+
+        @Option(names = {"--with-rest"}, description = "Also clone/update idempiere-rest as a sibling directory")
+        boolean withRest;
+
+        @Option(names = {"--with-mcp"}, description = "Also clone/update idempiere-mcp as a sibling directory")
+        boolean withMcp;
+
+        @Option(names = {"--all"}, description = "Clone/update the full official stack (idempiere, idempiere-rest, idempiere-mcp)")
+        boolean all;
+
+        @Option(names = {"--rest-url"}, description = "Override idempiere-rest Git repository URL",
+                defaultValue = CliDefaults.IDEMPIERE_REST_REPO_URL)
+        String restUrl;
+
+        @Option(names = {"--rest-branch"}, description = "Optional idempiere-rest Git branch (default: repository default)")
+        String restBranch;
+
+        @Option(names = {"--mcp-url"}, description = "Override idempiere-mcp Git repository URL",
+                defaultValue = CliDefaults.IDEMPIERE_MCP_REPO_URL)
+        String mcpUrl;
+
+        @Option(names = {"--mcp-branch"}, description = "Optional idempiere-mcp Git branch (default: repository default)")
+        String mcpBranch;
+
+        @Option(names = {"--shallow"}, description = "Use --depth 1 for faster fresh clones")
+        boolean shallow;
+
+        @Option(names = {"--build"}, description = "Run initial Maven verify build for cloned repositories after cloning")
+        boolean buildAfter;
+
+        @Option(names = {"--init"}, description = "Generate idempiere.dev.yaml for the cloned repositories after cloning/building")
+        boolean initAfter;
+
+        @Option(names = {"--dry-run"}, description = "Print planned clone/build actions without executing")
+        boolean dryRun;
+
+        @Inject
+        SourceManager sourceManager;
+
+        @Inject
+        DevConfigService devConfigService;
+
+        @Override
+        public Integer call() {
+            try {
+                Path wsDir = workspaceDir.toAbsolutePath().normalize();
+                boolean includeRest = withRest || all;
+                boolean includeMcp = withMcp || all;
+
+                Path coreDir = wsDir.resolve("idempiere");
+                Path restDir = wsDir.resolve("idempiere-rest");
+                Path mcpDir = wsDir.resolve("idempiere-mcp");
+
+                System.out.println("iDempiere Workspace Clone");
+                System.out.println("==========================================");
+                System.out.println("  Workspace:      " + wsDir);
+                System.out.println("  idempiere:      " + repoUrl + " (branch: " + branch + ")");
+                if (includeRest) {
+                    System.out.println("  idempiere-rest: " + restUrl
+                            + (restBranch != null && !restBranch.isBlank() ? " (branch: " + restBranch + ")" : ""));
+                }
+                if (includeMcp) {
+                    System.out.println("  idempiere-mcp:  " + mcpUrl
+                            + (mcpBranch != null && !mcpBranch.isBlank() ? " (branch: " + mcpBranch + ")" : ""));
+                }
+                if (shallow) {
+                    System.out.println("  Depth:          shallow (--depth 1)");
+                }
+                System.out.println();
+
+                if (dryRun) {
+                    System.out.println("Dry-run: would clone/update repositories into " + wsDir
+                            + (buildAfter ? ", then run 'dev build'" : "")
+                            + (initAfter ? ", then generate idempiere.dev.yaml" : "") + ".");
+                    return ExitCodes.SUCCESS;
+                }
+
+                Files.createDirectories(wsDir);
+
+                if (!sourceManager.cloneOrUpdateRepo(coreDir, repoUrl, branch, shallow)) {
+                    return ExitCodes.IO_ERROR;
+                }
+                if (includeRest && !sourceManager.cloneOrUpdateRepo(restDir, restUrl, restBranch, shallow)) {
+                    return ExitCodes.IO_ERROR;
+                }
+                if (includeMcp && !sourceManager.cloneOrUpdateRepo(mcpDir, mcpUrl, mcpBranch, shallow)) {
+                    return ExitCodes.IO_ERROR;
+                }
+
+                if (buildAfter) {
+                    System.out.println();
+                    System.out.println("Building cloned repositories (mvnw verify)...");
+                    if (!sourceManager.buildCoreVerify(coreDir, false, true, true)) {
+                        return ExitCodes.IO_ERROR;
+                    }
+                    if (includeRest && !sourceManager.buildPluginVerify(restDir, coreDir, false, true, true)) {
+                        return ExitCodes.IO_ERROR;
+                    }
+                    if (includeMcp && !sourceManager.buildPluginVerify(mcpDir, coreDir, false, true, true)) {
+                        return ExitCodes.IO_ERROR;
+                    }
+                }
+
+                if (initAfter) {
+                    List<Path> targets = new ArrayList<>();
+                    targets.add(coreDir);
+                    if (includeRest) {
+                        targets.add(restDir);
+                    }
+                    if (includeMcp) {
+                        targets.add(mcpDir);
+                    }
+                    DevConfigService.DiscoveryResult discovery = devConfigService.discoverWorkspace(
+                            wsDir, coreDir, List.of(), List.of(), targets, false, List.of());
+                    String yaml = devConfigService.renderDevYaml(wsDir, discovery, List.of(), 5005, 12612);
+                    Path outFile = wsDir.resolve(DevConfigService.DEFAULT_CONFIG_FILE);
+                    Files.writeString(outFile, yaml, StandardCharsets.UTF_8);
+                    System.out.println("Created: " + outFile);
+                }
+
+                System.out.println();
+                System.out.println("Clone complete.");
+                if (!buildAfter) {
+                    System.out.println("Next: run 'idp dev build' to compile core and plugins (mvnw verify).");
+                } else {
+                    System.out.println("Next: run 'idp dev setup -i' to configure DB + Jetty, then 'idp dev --debug --watch'.");
+                }
+                return ExitCodes.SUCCESS;
+            } catch (Exception e) {
+                System.err.println("Error cloning workspace: " + e.getMessage());
+                return ExitCodes.IO_ERROR;
+            }
+        }
+    }
+
+    @Command(
+            name = "build",
+            description = "Run Maven/Tycho verify builds for iDempiere core and plugins (e.g. idempiere-rest, idempiere-mcp)",
+            mixinStandardHelpOptions = true
+    )
+    public static class BuildSubcommand implements Callable<Integer> {
+
+        @Parameters(arity = "0..*",
+                description = "Optional directories to build in order (e.g. idempiere idempiere-rest idempiere-mcp). When omitted, builds core and detected official/configured plugins.")
+        List<Path> targets = new ArrayList<>();
+
+        @Option(names = {"--dir"}, description = "Workspace directory (default: current directory)", defaultValue = ".")
+        Path workspaceDir;
+
+        @Option(names = {"-c", "--config"}, description = "Path to idempiere.dev.yaml (optional)")
+        Path configPath;
+
+        @Option(names = {"--idempiere"}, description = "Explicit path to iDempiere core checkout (used for ./mvnw and p2 repository)")
+        Path idempiereDir;
+
+        @Option(names = {"--core-only"}, description = "Build only iDempiere core (./mvnw verify)")
+        boolean coreOnly;
+
+        @Option(names = {"--plugins-only"}, description = "Build only plugin repositories (skip iDempiere core)")
+        boolean pluginsOnly;
+
+        @Option(names = {"-o", "--offline"}, description = "Pass -o (offline) to Maven")
+        boolean offline;
+
+        @Option(names = {"--skip-tests"}, description = "Skip tests during verify (default: true)", defaultValue = "true", arity = "0..1")
+        boolean skipTests;
+
+        @Option(names = {"--init"}, description = "Generate/overwrite idempiere.dev.yaml for the built repositories after building")
+        boolean initAfter;
+
+        @Option(names = {"--dry-run"}, description = "Print planned Maven build commands without executing")
+        boolean dryRun;
+
+        @Inject
+        SourceManager sourceManager;
+
+        @Inject
+        DevConfigService devConfigService;
+
+        @Override
+        public Integer call() {
+            try {
+                if (coreOnly && pluginsOnly) {
+                    System.err.println("Error: Cannot specify both --core-only and --plugins-only.");
+                    return ExitCodes.VALIDATION_ERROR;
+                }
+
+                Path wsDir = workspaceDir.toAbsolutePath().normalize();
+                Path resolvedCore = resolveCoreDir(wsDir);
+                List<Path> pluginRepos = resolvePluginBuildTargets(wsDir, resolvedCore);
+
+                boolean buildCore = !pluginsOnly && resolvedCore != null && shouldBuildCore(wsDir, resolvedCore);
+                if (!buildCore && pluginRepos.isEmpty()) {
+                    System.err.println("Error: Could not find iDempiere core or plugin repositories to build under " + wsDir);
+                    System.err.println("Pass folder names explicitly (e.g. 'idp dev build idempiere idempiere-rest idempiere-mcp') or run 'idp dev clone --all' first.");
+                    return ExitCodes.STATE_ERROR;
+                }
+
+                System.out.println("iDempiere Full Build (mvnw verify)");
+                System.out.println("==========================================");
+                if (buildCore) {
+                    System.out.println("  Core:    " + resolvedCore);
+                }
+                if (!pluginRepos.isEmpty()) {
+                    System.out.println("  Plugins:");
+                    for (Path p : pluginRepos) {
+                        System.out.println("    - " + p);
+                    }
+                }
+                System.out.println();
+
+                if (dryRun) {
+                    if (buildCore) {
+                        List<String> coreCmd = sourceManager.buildCoreVerifyCommand(resolvedCore, offline, skipTests);
+                        System.out.println("Dry-run [core] in " + resolvedCore + ":");
+                        System.out.println("  " + String.join(" ", coreCmd));
+                    }
+                    for (Path pluginRepo : pluginRepos) {
+                        Path buildDir = sourceManager.resolvePluginBuildDir(pluginRepo);
+                        if (buildDir != null) {
+                            List<String> pluginCmd = sourceManager.buildPluginVerifyCommand(buildDir, resolvedCore, offline, skipTests);
+                            System.out.println("Dry-run [plugin] in " + buildDir + ":");
+                            System.out.println("  " + String.join(" ", pluginCmd));
+                        }
+                    }
+                    return ExitCodes.SUCCESS;
+                }
+
+                if (buildCore) {
+                    if (!sourceManager.buildCoreVerify(resolvedCore, offline, skipTests, true)) {
+                        System.err.println("Error: iDempiere core build failed.");
+                        return ExitCodes.IO_ERROR;
+                    }
+                }
+
+                for (Path pluginRepo : pluginRepos) {
+                    if (!sourceManager.buildPluginVerify(pluginRepo, resolvedCore, offline, skipTests, true)) {
+                        System.err.println("Error: Plugin build failed for " + pluginRepo.getFileName());
+                        return ExitCodes.IO_ERROR;
+                    }
+                }
+
+                if (initAfter && resolvedCore != null) {
+                    List<Path> initTargets = new ArrayList<>();
+                    initTargets.add(resolvedCore);
+                    initTargets.addAll(pluginRepos);
+                    DevConfigService.DiscoveryResult discovery = devConfigService.discoverWorkspace(
+                            wsDir, resolvedCore, List.of(), List.of(), initTargets, false, List.of());
+                    String yaml = devConfigService.renderDevYaml(wsDir, discovery, List.of(), 5005, 12612);
+                    Path outFile = wsDir.resolve(DevConfigService.DEFAULT_CONFIG_FILE);
+                    Files.writeString(outFile, yaml, StandardCharsets.UTF_8);
+                    System.out.println("Created: " + outFile);
+                }
+
+                System.out.println();
+                System.out.println("Build complete.");
+                return ExitCodes.SUCCESS;
+            } catch (Exception e) {
+                System.err.println("Error running dev build: " + e.getMessage());
+                return ExitCodes.IO_ERROR;
+            }
+        }
+
+        private Path resolveCoreDir(Path wsDir) {
+            if (idempiereDir != null) {
+                Path p = idempiereDir.isAbsolute() ? idempiereDir : wsDir.resolve(idempiereDir);
+                p = p.toAbsolutePath().normalize();
+                return Files.isDirectory(p) ? p : null;
+            }
+            for (Path target : targets) {
+                Path p = (target.isAbsolute() ? target : wsDir.resolve(target)).toAbsolutePath().normalize();
+                if (isCoreRepo(p)) {
+                    return p;
+                }
+            }
+            Optional<Path> cfgFile = devConfigService.findConfigFile(configPath, wsDir);
+            if (cfgFile.isPresent()) {
+                try {
+                    DevConfig cfg = devConfigService.load(cfgFile.get());
+                    if (cfg.getRuntime().getIdempiere() != null && !cfg.getRuntime().getIdempiere().isBlank()) {
+                        Path resolved = cfg.resolvePath(cfg.getRuntime().getIdempiere());
+                        if (isCoreRepo(resolved)) {
+                            return resolved;
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // Fall back
+                }
+            }
+            if (isCoreRepo(wsDir)) {
+                return wsDir;
+            }
+            Path nested = wsDir.resolve("idempiere");
+            if (isCoreRepo(nested)) {
+                return nested;
+            }
+            return null;
+        }
+
+        private boolean shouldBuildCore(Path wsDir, Path resolvedCore) {
+            if (targets == null || targets.isEmpty()) {
+                return true;
+            }
+            for (Path target : targets) {
+                Path p = (target.isAbsolute() ? target : wsDir.resolve(target)).toAbsolutePath().normalize();
+                if (p.equals(resolvedCore)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private List<Path> resolvePluginBuildTargets(Path wsDir, Path resolvedCore) {
+            if (coreOnly) {
+                return List.of();
+            }
+            Set<Path> result = new LinkedHashSet<>();
+            if (targets != null && !targets.isEmpty()) {
+                for (Path target : targets) {
+                    Path p = (target.isAbsolute() ? target : wsDir.resolve(target)).toAbsolutePath().normalize();
+                    if (resolvedCore != null && p.equals(resolvedCore)) {
+                        continue;
+                    }
+                    if (Files.isDirectory(p)) {
+                        result.add(p);
+                    }
+                }
+                return new ArrayList<>(result);
+            }
+
+            // Default order: official sibling plugins (idempiere-rest first, then idempiere-mcp)
+            Path baseDir = resolvedCore != null && resolvedCore.getParent() != null
+                    ? resolvedCore.getParent() : wsDir;
+            Path restDir = baseDir.resolve("idempiere-rest");
+            if (Files.isDirectory(restDir) && Files.isRegularFile(restDir.resolve("pom.xml"))) {
+                result.add(restDir);
+            }
+            Path mcpDir = baseDir.resolve("idempiere-mcp");
+            if (Files.isDirectory(mcpDir) && Files.isRegularFile(mcpDir.resolve("pom.xml"))) {
+                result.add(mcpDir);
+            }
+
+            // Also include any additional plugin repos referenced in idempiere.dev.yaml
+            Optional<Path> cfgFile = devConfigService.findConfigFile(configPath, wsDir);
+            if (cfgFile.isPresent()) {
+                try {
+                    DevConfig cfg = devConfigService.load(cfgFile.get());
+                    for (DevConfig.PluginEntry plugin : cfg.getPlugins()) {
+                        if (plugin.isLocalPath()) {
+                            Path pluginDir = cfg.resolvePath(plugin.getPath());
+                            Path buildable = findEnclosingBuildRepo(pluginDir, resolvedCore);
+                            if (buildable != null && !alreadyCovered(result, buildable)) {
+                                result.add(buildable);
+                            }
+                        } else if (plugin.isP2Source()) {
+                            Path p2Dir = devConfigService.resolveP2RepositoryPath(cfg, plugin.getSource());
+                            Path buildable = findEnclosingBuildRepo(p2Dir, resolvedCore);
+                            if (buildable != null && !alreadyCovered(result, buildable)) {
+                                result.add(buildable);
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // Best effort
+                }
+            }
+            return new ArrayList<>(result);
+        }
+
+        private Path findEnclosingBuildRepo(Path path, Path resolvedCore) {
+            Path cur = path.toAbsolutePath().normalize();
+            for (int i = 0; i < 4 && cur != null; i++) {
+                if (resolvedCore != null && cur.equals(resolvedCore)) {
+                    return null;
+                }
+                if (Files.isRegularFile(cur.resolve("pom.xml"))) {
+                    // Prefer repo root if parent also has a pom.xml
+                    Path parent = cur.getParent();
+                    if (parent != null && Files.isRegularFile(parent.resolve("pom.xml"))
+                            && (resolvedCore == null || !parent.equals(resolvedCore))) {
+                        cur = parent;
+                        continue;
+                    }
+                    return cur;
+                }
+                cur = cur.getParent();
+            }
+            return null;
+        }
+
+        private boolean alreadyCovered(Set<Path> existing, Path candidate) {
+            for (Path p : existing) {
+                if (candidate.equals(p) || candidate.startsWith(p)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private boolean isCoreRepo(Path dir) {
+            return dir != null
+                    && Files.isDirectory(dir.resolve("org.idempiere.p2"))
+                    && Files.isRegularFile(dir.resolve("pom.xml"));
         }
     }
 }

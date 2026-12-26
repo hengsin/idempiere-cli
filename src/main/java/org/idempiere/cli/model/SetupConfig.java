@@ -32,6 +32,9 @@ public class SetupConfig {
     private boolean skipDb;
     private boolean skipWorkspace;
     private boolean includeRest;
+    private boolean includeMcp;
+    private String restRepositoryUrl = CliDefaults.IDEMPIERE_REST_REPO_URL;
+    private String mcpRepositoryUrl = CliDefaults.IDEMPIERE_MCP_REPO_URL;
     private boolean installCopilot;
     private boolean nonInteractive;
     private boolean continueOnError;
@@ -255,6 +258,30 @@ public class SetupConfig {
 
     public void setIncludeRest(boolean includeRest) {
         this.includeRest = includeRest;
+    }
+
+    public boolean isIncludeMcp() {
+        return includeMcp;
+    }
+
+    public void setIncludeMcp(boolean includeMcp) {
+        this.includeMcp = includeMcp;
+    }
+
+    public String getRestRepositoryUrl() {
+        return restRepositoryUrl;
+    }
+
+    public void setRestRepositoryUrl(String restRepositoryUrl) {
+        this.restRepositoryUrl = restRepositoryUrl;
+    }
+
+    public String getMcpRepositoryUrl() {
+        return mcpRepositoryUrl;
+    }
+
+    public void setMcpRepositoryUrl(String mcpRepositoryUrl) {
+        this.mcpRepositoryUrl = mcpRepositoryUrl;
     }
 
     public boolean isInstallCopilot() {

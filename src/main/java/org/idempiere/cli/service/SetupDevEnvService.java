@@ -315,7 +315,10 @@ public class SetupDevEnvService {
             }
         }
         if (config.isIncludeRest()) {
-            System.out.println("  REST API:    " + CliDefaults.IDEMPIERE_REST_REPO_URL);
+            System.out.println("  REST API:    " + config.getRestRepositoryUrl());
+        }
+        if (config.isIncludeMcp()) {
+            System.out.println("  MCP Server:  " + config.getMcpRepositoryUrl());
         }
         System.out.println();
     }
@@ -468,6 +471,9 @@ public class SetupDevEnvService {
         if (config.isIncludeRest()) {
             cmd.append(" --include-rest");
         }
+        if (config.isIncludeMcp()) {
+            cmd.append(" --include-mcp");
+        }
         if (config.isInstallCopilot()) {
             cmd.append(" --install-copilot");
         }
@@ -491,19 +497,27 @@ public class SetupDevEnvService {
             Path devYaml = workspaceRoot.resolve(DevConfigService.DEFAULT_CONFIG_FILE);
 
             if (!Files.exists(devYaml)) {
-                String relSource = workspaceRoot.relativize(sourceDir).toString().replace('\\', '/');
-                if (relSource.isBlank()) {
-                    relSource = ".";
+                java.util.List<Path> scanTargets = new java.util.ArrayList<>();
+                scanTargets.add(sourceDir);
+                if (config.isIncludeRest()) {
+                    Path restDir = sourceManager.resolveSiblingRepoDir(sourceDir, "idempiere-rest");
+                    if (Files.isDirectory(restDir)) {
+                        scanTargets.add(restDir);
+                    }
                 }
-                StringBuilder yaml = new StringBuilder();
-                yaml.append("runtime:\n");
-                yaml.append("  idempiere: ./").append(relSource).append('\n');
-                yaml.append("  jdwp:\n");
-                yaml.append("    port: 5005\n");
-                yaml.append("    suspend: false\n");
-                yaml.append("  osgiConsolePort: 12612\n");
-                yaml.append("plugins: []\n");
-                Files.writeString(devYaml, yaml.toString(), StandardCharsets.UTF_8);
+                if (config.isIncludeMcp()) {
+                    Path mcpDir = sourceManager.resolveSiblingRepoDir(sourceDir, "idempiere-mcp");
+                    if (Files.isDirectory(mcpDir)) {
+                        scanTargets.add(mcpDir);
+                    }
+                }
+
+                DevConfigService.DiscoveryResult discovery = devConfigService.discoverWorkspace(
+                        workspaceRoot, sourceDir, java.util.List.of(), java.util.List.of(),
+                        scanTargets, false, java.util.List.of());
+                String yaml = devConfigService.renderDevYaml(
+                        workspaceRoot, discovery, java.util.List.of(), 5005, 12612);
+                Files.writeString(devYaml, yaml, StandardCharsets.UTF_8);
                 System.out.println("  Created " + devYaml);
             } else {
                 System.out.println("  Keeping existing " + devYaml);

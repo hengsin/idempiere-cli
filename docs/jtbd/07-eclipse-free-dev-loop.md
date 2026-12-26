@@ -8,28 +8,38 @@ Run, reload, test, and debug iDempiere core and multi-plugin stacks (for example
 - Local `idempiere.properties`, `idempiereEnv.properties`, `jettyhome/`, and `hazelcast.xml` configured in the iDempiere checkout
 - Optional plugin checkouts or built p2 repositories
 
-If you are starting on a fresh machine (including headless Linux or SSH servers), you can bootstrap the entire environment without downloading Eclipse:
+## Fresh Workspace Bootstrap (Clone -> Build -> Setup -> Run)
+
+You can go from an empty directory to a running Eclipse-free iDempiere + `idempiere-rest` + `idempiere-mcp` stack using only `idp`:
 
 ```bash
-# Bootstrap source, Docker PostgreSQL, starter idempiere.dev.yaml, and VS Code / Zed configs
-idempiere-cli setup-dev-env --ide=vscode --with-docker --non-interactive
-# Alternatives: --ide=zed or --ide=none
+mkdir idempiere-ws && cd idempiere-ws
+
+# 1. Clone iDempiere core + official plugins (idempiere-rest and idempiere-mcp)
+idp dev clone --all
+# Or pick individually: idp dev clone --with-rest --with-mcp [--branch=master] [--shallow]
+
+# 2. Initial full Maven/Tycho build (./mvnw verify for core, then idempiere-rest, then idempiere-mcp)
+idp dev build
+
+# 3. Connect to an existing DB (or add --import-seed for a fresh DB) + configure Jetty & Hazelcast
+idp dev setup -i
+# Non-interactive example:
+# idp dev setup --db-host localhost --db-port 5432 --db-name idempiere \
+#   --db-user adempiere --db-pass adempiere --http-port 8080 --https-port 8443
+
+# 4. Generate idempiere.dev.yaml and sync JDT LS / VS Code / Zed configs
+idp dev init idempiere idempiere-rest idempiere-mcp --sync
+
+# 5. Boot Equinox with JDWP + OSGi diag + live auto-compile/reload
+idp dev --debug --watch
 ```
 
-If you already cloned and built iDempiere (`./mvnw verify`) and want to connect it to an existing database (setting up `idempiere.properties`, `idempiereEnv.properties`, `hazelcast.xml`, TLS keystore, and `jettyhome/`):
+Alternatively, bootstrap everything (including Docker PostgreSQL) in one command via `setup-dev-env`:
 
 ```bash
-# Connect a fresh built checkout to an existing database + configure Jetty ports
-idempiere-cli dev setup \
-  --db-host localhost --db-port 5432 --db-name idempiere \
-  --db-user adempiere --db-pass adempiere \
-  --http-port 8080 --https-port 8443
-
-# Interactive prompt (masks passwords)
-idempiere-cli dev setup -i
-
-# Also apply pending migrations (or pass --import-seed for an empty DB)
-idempiere-cli dev setup --db-name idempiere --http-port 9090 --https-port 9443 --migrate
+idempiere-cli setup-dev-env --ide=vscode --include-rest --include-mcp --with-docker --non-interactive
+# Alternatives: --ide=zed or --ide=none
 ```
 
 ## 1. Generate `idempiere.dev.yaml`

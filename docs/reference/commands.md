@@ -108,9 +108,14 @@ Includes:
 ## Deploy & Distribution
 
 ### `dev`
-Auto-generate `idempiere.dev.yaml` (`dev init`), configure DB + Jetty + Hazelcast for an iDempiere checkout (`dev setup`), or launch iDempiere Equinox from an ephemeral, non-mutating overlay (no Eclipse PDE required).
+Clone core & official plugins (`dev clone`), run initial/full `mvnw verify` builds (`dev build`), configure DB + Jetty + Hazelcast (`dev setup`), generate `idempiere.dev.yaml` (`dev init`), or launch iDempiere Equinox from an ephemeral, non-mutating overlay (no Eclipse PDE required).
 
 ```bash
+idempiere-cli dev clone --all                             # Clone idempiere, idempiere-rest, idempiere-mcp
+idempiere-cli dev clone --with-rest --with-mcp --build --init
+idempiere-cli dev build                                   # Run mvnw verify for core + official/configured plugins
+idempiere-cli dev build idempiere idempiere-rest idempiere-mcp
+idempiere-cli dev build --plugins-only                    # Rebuild only plugins against core p2 repo
 idempiere-cli dev setup --db-host localhost --db-name idempiere --db-user adempiere --db-pass adempiere --http-port 8080 --https-port 8443
 idempiere-cli dev setup -i                                # Interactive DB + Jetty setup (supports --migrate / --import-seed)
 idempiere-cli dev init                                    # Core only (no subfolder scan)
