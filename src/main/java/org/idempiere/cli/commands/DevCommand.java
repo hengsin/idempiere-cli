@@ -6,6 +6,7 @@ import org.idempiere.cli.service.BundleBuildService;
 import org.idempiere.cli.service.BundleWatchService;
 import org.idempiere.cli.service.DevConfigService;
 import org.idempiere.cli.service.EquinoxOverlayService;
+import org.idempiere.cli.service.IdeSyncService;
 import org.idempiere.cli.service.OsgiConsoleClient;
 import org.idempiere.cli.service.OsgiManifestReader;
 import org.idempiere.cli.util.ExitCodes;
@@ -13,6 +14,8 @@ import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 
 import java.io.Closeable;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -28,7 +31,10 @@ import java.util.concurrent.Callable;
 @Command(
         name = "dev",
         description = "Launch iDempiere Equinox from an ephemeral multi-plugin overlay (no Eclipse PDE required)",
-        mixinStandardHelpOptions = true
+        mixinStandardHelpOptions = true,
+        subcommands = {
+                DevCommand.InitSubcommand.class
+        }
 )
 public class DevCommand implements Callable<Integer> {
 
@@ -283,5 +289,97 @@ public class DevCommand implements Callable<Integer> {
             }
         }
         System.out.println();
+    }
+
+    @Command(
+            name = "init",
+            description = "Auto-discover iDempiere core and nearby plugins to generate idempiere.dev.yaml",
+            mixinStandardHelpOptions = true
+    )
+    public static class InitSubcommand implements Callable<Integer> {
+
+        @Option(names = {"--dir"}, description = "Workspace directory where idempiere.dev.yaml will be written (default: current directory)",
+                defaultValue = ".")
+        Path workspaceDir;
+
+        @Option(names = {"--idempiere"}, description = "Explicit path to iDempiere core checkout or prebuilt server product")
+        Path idempiereDir;
+
+        @Option(names = {"--plugin"}, description = "Add local source plugin directory (repeatable)")
+        List<Path> plugins = new ArrayList<>();
+
+        @Option(names = {"--p2"}, description = "Add prebuilt p2 repository directory (repeatable)")
+        List<Path> p2Repos = new ArrayList<>();
+
+        @Option(names = {"--core-overrides"}, split = ",",
+                description = "Comma-separated core overrides to enable (e.g. auto or org.adempiere.base)")
+        List<String> coreOverrides = new ArrayList<>();
+
+        @Option(names = {"--debug-port"}, description = "JDWP debug port (default: 5005)", defaultValue = "5005")
+        int debugPort;
+
+        @Option(names = {"--osgi-port"}, description = "OSGi telnet console port (default: 12612)", defaultValue = "12612")
+        int osgiPort;
+
+        @Option(names = {"--no-scan"}, description = "Disable automatic scanning of sibling/child plugin directories")
+        boolean noScan;
+
+        @Option(names = {"--sync"}, description = "Immediately run 'ide sync' after generating idempiere.dev.yaml")
+        boolean syncAfter;
+
+        @Option(names = {"--force"}, description = "Overwrite an existing idempiere.dev.yaml")
+        boolean force;
+
+        @Inject
+        DevConfigService devConfigService;
+
+        @Inject
+        IdeSyncService ideSyncService;
+
+        @Override
+        public Integer call() {
+            try {
+                Path targetDir = workspaceDir.toAbsolutePath().normalize();
+                if (!Files.isDirectory(targetDir)) {
+                    System.err.println("Error: Workspace directory does not exist: " + targetDir);
+                    return ExitCodes.STATE_ERROR;
+                }
+                Path outFile = targetDir.resolve(DevConfigService.DEFAULT_CONFIG_FILE);
+                if (Files.exists(outFile) && !force) {
+                    System.err.println("Error: " + outFile + " already exists. Use --force to overwrite.");
+                    return ExitCodes.STATE_ERROR;
+                }
+
+                DevConfigService.DiscoveryResult discovery = devConfigService.discoverWorkspace(
+                        targetDir, idempiereDir, plugins, p2Repos, !noScan);
+
+                if (discovery.idempiereDir() == null) {
+                    System.err.println("Warning: Could not auto-detect an iDempiere directory under " + targetDir
+                            + ". Writing placeholder './idempiere' (edit runtime.idempiere or pass --idempiere).");
+                }
+
+                String yaml = devConfigService.renderDevYaml(targetDir, discovery, coreOverrides, debugPort, osgiPort);
+                Files.writeString(outFile, yaml, StandardCharsets.UTF_8);
+
+                System.out.println("Created: " + outFile);
+                System.out.println("  iDempiere: " + (discovery.idempiereDir() != null ? discovery.idempiereDir() : "./idempiere (placeholder)"));
+                System.out.println("  Plugins (" + discovery.plugins().size() + "):");
+                for (DevConfigService.DiscoveredPlugin p : discovery.plugins()) {
+                    String loc = p.source() != null ? p.source() : p.path();
+                    System.out.println("    - " + p.id() + " (" + loc + ")");
+                }
+
+                if (syncAfter) {
+                    DevConfig loaded = devConfigService.load(outFile);
+                    DevConfigService.ResolvedRuntime runtime = devConfigService.resolveRuntime(loaded);
+                    ideSyncService.sync(loaded, runtime, "all", "idempiere-dev.code-workspace");
+                    System.out.println("IDE sync completed.");
+                }
+                return ExitCodes.SUCCESS;
+            } catch (Exception e) {
+                System.err.println("Error generating idempiere.dev.yaml: " + e.getMessage());
+                return ExitCodes.IO_ERROR;
+            }
+        }
     }
 }

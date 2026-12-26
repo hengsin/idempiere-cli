@@ -108,9 +108,11 @@ Includes:
 ## Deploy & Distribution
 
 ### `dev`
-Launch iDempiere Equinox from an ephemeral, non-mutating overlay defined in `idempiere.dev.yaml` (no Eclipse PDE required).
+Auto-generate `idempiere.dev.yaml` (`dev init`) or launch iDempiere Equinox from an ephemeral, non-mutating overlay (no Eclipse PDE required).
 
 ```bash
+idempiere-cli dev init
+idempiere-cli dev init --plugin=../other-repo/org.example.plugin --sync
 idempiere-cli dev --debug
 idempiere-cli dev --debug --watch
 idempiere-cli dev --config ./idempiere.dev.yaml --debug --dry-run

@@ -164,4 +164,55 @@ class DevConfigAndOverlayTest {
         assertTrue(joined.contains("-dev " + overlay.devPropertiesPath().toUri()));
         assertTrue(joined.contains("-clean"));
     }
+
+    @Test
+    void testDiscoverWorkspaceAndRenderDevYaml(@TempDir Path tempDir) throws IOException {
+        // Core checkout
+        Path core = tempDir.resolve("idempiere");
+        Files.createDirectories(core.resolve("org.idempiere.p2"));
+        Files.createDirectories(core.resolve("org.adempiere.base/META-INF"));
+
+        // Multi-module plugin with built p2 repo (should be discovered as p2: source, not duplicated as path:)
+        Path restRepo = tempDir.resolve("idempiere-rest");
+        Files.createDirectories(restRepo.resolve("com.trekglobal.idempiere.rest.api/META-INF"));
+        Files.writeString(restRepo.resolve("com.trekglobal.idempiere.rest.api/META-INF/MANIFEST.MF"),
+                "Manifest-Version: 1.0\nBundle-SymbolicName: com.trekglobal.idempiere.rest.api\nBundle-Version: 1.0.0\n");
+        Path restP2Plugins = restRepo.resolve("com.trekglobal.idempiere.extensions.p2/target/repository/plugins");
+        Files.createDirectories(restP2Plugins);
+        OsgiManifestReaderTest.createJarWithManifest(
+                restP2Plugins.resolve("com.trekglobal.idempiere.rest.api_1.0.0.jar"),
+                "Manifest-Version: 1.0\nBundle-SymbolicName: com.trekglobal.idempiere.rest.api\nBundle-Version: 1.0.0\n");
+
+        // Local source plugin without p2 repo (should be discovered as path:)
+        Path mcpRepo = tempDir.resolve("idempiere-mcp/org.idempiere.mcp.server");
+        Files.createDirectories(mcpRepo.resolve("META-INF"));
+        Files.writeString(mcpRepo.resolve("META-INF/MANIFEST.MF"),
+                "Manifest-Version: 1.0\nBundle-SymbolicName: org.idempiere.mcp.server\nBundle-Version: 1.0.0.qualifier\n");
+
+        // Test bundle (should be skipped during auto-scan)
+        Path testBundle = tempDir.resolve("idempiere-mcp/org.idempiere.mcp.server.test");
+        Files.createDirectories(testBundle.resolve("META-INF"));
+        Files.writeString(testBundle.resolve("META-INF/MANIFEST.MF"),
+                "Manifest-Version: 1.0\nBundle-SymbolicName: org.idempiere.mcp.server.test\nBundle-Version: 1.0.0.qualifier\n");
+
+        DevConfigService.DiscoveryResult discovery = devConfigService.discoverWorkspace(
+                tempDir, null, List.of(), List.of(), true);
+
+        assertEquals(core.toAbsolutePath().normalize(), discovery.idempiereDir());
+        assertEquals(2, discovery.plugins().size());
+        assertTrue(discovery.plugins().stream().anyMatch(p ->
+                "com.trekglobal.idempiere.rest.api".equals(p.id()) && p.source() != null && p.source().startsWith("p2:file://")));
+        assertTrue(discovery.plugins().stream().anyMatch(p ->
+                "org.idempiere.mcp.server".equals(p.id()) && "./idempiere-mcp/org.idempiere.mcp.server".equals(p.path())));
+
+        String yaml = devConfigService.renderDevYaml(tempDir, discovery, List.of("auto"), 5005, 12612);
+        Path generated = tempDir.resolve("idempiere.dev.yaml");
+        Files.writeString(generated, yaml, StandardCharsets.UTF_8);
+
+        // Verify the rendered YAML parses cleanly back through DevConfigService.load()
+        DevConfig reloaded = devConfigService.load(generated);
+        assertEquals("./idempiere", reloaded.getRuntime().getIdempiere());
+        assertEquals(List.of("auto"), reloaded.getCoreOverrides());
+        assertEquals(2, reloaded.getPlugins().size());
+    }
 }

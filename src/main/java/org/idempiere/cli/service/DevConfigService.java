@@ -36,6 +36,9 @@ public class DevConfigService {
     @Inject
     ProcessRunner processRunner;
 
+    @Inject
+    OsgiManifestReader manifestReader;
+
     /**
      * Resolved concrete filesystem locations for an iDempiere runtime.
      */
@@ -404,6 +407,313 @@ public class DevConfigService {
                     })
                     .findFirst()
                     .orElse(null);
+        }
+    }
+
+    public record DiscoveredPlugin(
+            String id,
+            String path,
+            String source,
+            int startLevel,
+            boolean autoStart
+    ) {
+    }
+
+    public record DiscoveryResult(
+            Path idempiereDir,
+            List<DiscoveredPlugin> plugins
+    ) {
+    }
+
+    /**
+     * Auto-discovers an iDempiere core checkout (or prebuilt product), built p2 plugin repos,
+     * and local OSGi source plugins around {@code workspaceDir}.
+     */
+    public DiscoveryResult discoverWorkspace(
+            Path workspaceDir,
+            Path explicitIdempiere,
+            List<Path> explicitPlugins,
+            List<Path> explicitP2Repos,
+            boolean autoScan
+    ) throws IOException {
+        Path normWs = workspaceDir.toAbsolutePath().normalize();
+        Path idempiereDir = explicitIdempiere != null
+                ? explicitIdempiere.toAbsolutePath().normalize()
+                : detectIdempiereDirectory(normWs);
+
+        Path realIdempiere = idempiereDir != null && Files.exists(idempiereDir)
+                ? idempiereDir.toRealPath()
+                : null;
+
+        Map<String, DiscoveredPlugin> byId = new LinkedHashMap<>();
+
+        // 1. Explicit --plugin entries (highest precedence)
+        if (explicitPlugins != null) {
+            for (Path p : explicitPlugins) {
+                Path abs = p.toAbsolutePath().normalize();
+                Optional<OsgiManifestReader.BundleMetadata> meta = manifestReader.read(abs);
+                String bsn = meta.map(OsgiManifestReader.BundleMetadata::symbolicName)
+                        .orElse(abs.getFileName().toString());
+                boolean autoStart = meta.map(m -> !m.fragment()).orElse(true);
+                byId.put(bsn, new DiscoveredPlugin(bsn, toRelativePath(normWs, abs), null, 5, autoStart));
+            }
+        }
+
+        // 2. Explicit --p2 entries
+        if (explicitP2Repos != null) {
+            for (Path repo : explicitP2Repos) {
+                Path abs = repo.toAbsolutePath().normalize();
+                addDiscoveredP2Repo(normWs, abs, null, byId);
+            }
+        }
+
+        // 3. Auto-discover sibling/child plugins and p2 repos under workspaceDir
+        if (autoScan) {
+            Set<Path> visitedRealDirs = new LinkedHashSet<>();
+            if (realIdempiere != null) {
+                visitedRealDirs.add(realIdempiere);
+            }
+
+            List<Path> topDirs = new ArrayList<>();
+            // If workspaceDir itself is a plugin (not core), include it
+            if (Files.isRegularFile(normWs.resolve("META-INF/MANIFEST.MF"))
+                    && (realIdempiere == null || !normWs.toRealPath().equals(realIdempiere))) {
+                topDirs.add(normWs);
+            }
+            try (Stream<Path> children = Files.list(normWs)) {
+                children.filter(Files::isDirectory).sorted().forEach(topDirs::add);
+            }
+
+            for (Path child : topDirs) {
+                String dirName = child.getFileName().toString();
+                if (dirName.startsWith(".") || "target".equals(dirName) || "node_modules".equals(dirName)) {
+                    continue;
+                }
+                Path realChild;
+                try {
+                    realChild = child.toRealPath();
+                } catch (IOException e) {
+                    continue;
+                }
+                if (!visitedRealDirs.add(realChild)) {
+                    continue;
+                }
+
+                // Case A: child itself is a standalone OSGi plugin
+                if (Files.isRegularFile(child.resolve("META-INF/MANIFEST.MF"))) {
+                    addLocalPluginIfEligible(normWs, child, byId);
+                    continue;
+                }
+
+                // Case B: multi-module repo (check for built p2 repo + plugin submodules)
+                List<Path> subModules = new ArrayList<>();
+                List<Path> p2Repos = new ArrayList<>();
+                try (Stream<Path> subs = Files.list(child)) {
+                    for (Path sub : subs.filter(Files::isDirectory).sorted().toList()) {
+                        String subName = sub.getFileName().toString();
+                        if (subName.startsWith(".") || "target".equals(subName)) {
+                            continue;
+                        }
+                        Path p2Candidate = sub.resolve("target/repository");
+                        if (Files.isDirectory(p2Candidate.resolve("plugins"))) {
+                            p2Repos.add(p2Candidate);
+                        } else if (Files.isRegularFile(sub.resolve("META-INF/MANIFEST.MF"))) {
+                            subModules.add(sub);
+                        }
+                    }
+                } catch (IOException ignored) {
+                    continue;
+                }
+
+                // Prefer built p2 repo for repos that publish one (matching submodule BSNs), else mount submodules as path:
+                Set<String> repoOwnedBsns = new LinkedHashSet<>();
+                for (Path sub : subModules) {
+                    manifestReader.read(sub).ifPresent(m -> {
+                        if (!m.symbolicName().endsWith(".test") && !m.symbolicName().endsWith(".tests")) {
+                            repoOwnedBsns.add(m.symbolicName());
+                        }
+                    });
+                }
+
+                if (!p2Repos.isEmpty() && !repoOwnedBsns.isEmpty()) {
+                    for (Path p2Repo : p2Repos) {
+                        addDiscoveredP2Repo(normWs, p2Repo, repoOwnedBsns, byId);
+                    }
+                } else {
+                    for (Path sub : subModules) {
+                        addLocalPluginIfEligible(normWs, sub, byId);
+                    }
+                }
+            }
+        }
+
+        return new DiscoveryResult(idempiereDir, new ArrayList<>(byId.values()));
+    }
+
+    /**
+     * Renders a clean, documented {@code idempiere.dev.yaml} from a {@link DiscoveryResult}.
+     */
+    public String renderDevYaml(
+            Path workspaceDir,
+            DiscoveryResult discovery,
+            List<String> coreOverrides,
+            int jdwpPort,
+            int osgiConsolePort
+    ) {
+        String idempiereRel = discovery.idempiereDir() != null
+                ? toRelativePath(workspaceDir, discovery.idempiereDir())
+                : "./idempiere";
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("# Generated by idempiere-cli dev init\n");
+        sb.append("runtime:\n");
+        sb.append("  idempiere: ").append(idempiereRel).append('\n');
+        sb.append("  profile: default\n");
+        sb.append("  osgiConsoleHost: localhost\n");
+        sb.append("  osgiConsolePort: ").append(osgiConsolePort).append('\n');
+        sb.append("  debugTimeoutMs: 3600000\n");
+        sb.append("  jdwp:\n");
+        sb.append("    port: ").append(jdwpPort).append('\n');
+        sb.append("    suspend: false\n");
+
+        if (coreOverrides != null && !coreOverrides.isEmpty()) {
+            sb.append("\ncoreOverrides:\n");
+            for (String ov : coreOverrides) {
+                sb.append("  - ").append(ov).append('\n');
+            }
+        } else {
+            sb.append("\n# Optional: mount modified core bundles live over the built product JARs\n");
+            sb.append("# coreOverrides:\n");
+            sb.append("#   - auto\n");
+        }
+
+        if (discovery.plugins().isEmpty()) {
+            sb.append("\nplugins: []\n");
+        } else {
+            sb.append("\nplugins:\n");
+            for (DiscoveredPlugin p : discovery.plugins()) {
+                sb.append("  - id: ").append(p.id()).append('\n');
+                if (p.source() != null) {
+                    sb.append("    source: ").append(p.source()).append('\n');
+                } else if (p.path() != null) {
+                    sb.append("    path: ").append(p.path()).append('\n');
+                }
+                sb.append("    startLevel: ").append(p.startLevel()).append('\n');
+                sb.append("    autoStart: ").append(p.autoStart()).append('\n');
+                sb.append('\n');
+            }
+        }
+        return sb.toString();
+    }
+
+    private Path detectIdempiereDirectory(Path workspaceDir) throws IOException {
+        if (isIdempiereDirectory(workspaceDir)) {
+            return workspaceDir;
+        }
+        // Check immediate children (prefer non-symlink directories first)
+        try (Stream<Path> children = Files.list(workspaceDir)) {
+            List<Path> dirs = children.filter(Files::isDirectory).sorted().toList();
+            for (Path d : dirs) {
+                if (!Files.isSymbolicLink(d) && isIdempiereDirectory(d)) {
+                    return d;
+                }
+            }
+            for (Path d : dirs) {
+                if (isIdempiereDirectory(d)) {
+                    return d;
+                }
+            }
+        }
+        // Check sibling directories under parent (e.g. when running inside a plugin folder)
+        Path parent = workspaceDir.getParent();
+        if (parent != null && Files.isDirectory(parent)) {
+            try (Stream<Path> siblings = Files.list(parent)) {
+                for (Path d : siblings.filter(Files::isDirectory).sorted().toList()) {
+                    if (!Files.isSymbolicLink(d) && isIdempiereDirectory(d)) {
+                        return d;
+                    }
+                }
+            } catch (IOException ignored) {
+                // ignore
+            }
+        }
+        return null;
+    }
+
+    private boolean isIdempiereDirectory(Path dir) {
+        if (dir == null || !Files.isDirectory(dir)) {
+            return false;
+        }
+        if (Files.isRegularFile(dir.resolve(BUNDLES_INFO_REL))) {
+            return true;
+        }
+        return Files.isDirectory(dir.resolve("org.idempiere.p2"))
+                && Files.isDirectory(dir.resolve("org.adempiere.base"));
+    }
+
+    private void addLocalPluginIfEligible(Path workspaceDir, Path pluginDir, Map<String, DiscoveredPlugin> byId) {
+        manifestReader.read(pluginDir).ifPresent(meta -> {
+            String bsn = meta.symbolicName();
+            if (meta.sourceBundle() || bsn.endsWith(".test") || bsn.endsWith(".tests")) {
+                return;
+            }
+            byId.putIfAbsent(bsn, new DiscoveredPlugin(
+                    bsn, toRelativePath(workspaceDir, pluginDir), null, 5, !meta.fragment()));
+        });
+    }
+
+    private void addDiscoveredP2Repo(
+            Path workspaceDir,
+            Path p2RepoDir,
+            Set<String> preferredBsns,
+            Map<String, DiscoveredPlugin> byId
+    ) {
+        Path pluginsDir = Files.isDirectory(p2RepoDir.resolve("plugins"))
+                ? p2RepoDir.resolve("plugins")
+                : p2RepoDir;
+        if (!Files.isDirectory(pluginsDir)) {
+            return;
+        }
+        String relRepo = toRelativePath(workspaceDir, p2RepoDir);
+        String sourceUri = "p2:file://" + relRepo;
+
+        try (Stream<Path> stream = Files.list(pluginsDir)) {
+            for (Path child : stream.sorted().toList()) {
+                Optional<OsgiManifestReader.BundleMetadata> metaOpt = manifestReader.read(child);
+                if (metaOpt.isEmpty()) {
+                    continue;
+                }
+                OsgiManifestReader.BundleMetadata meta = metaOpt.get();
+                if (meta.sourceBundle()) {
+                    continue;
+                }
+                String bsn = meta.symbolicName();
+                boolean matches = preferredBsns != null
+                        ? preferredBsns.contains(bsn)
+                        : (!bsn.startsWith("org.adempiere.") && !bsn.startsWith("org.eclipse.")
+                                && !bsn.startsWith("org.apache.") && !bsn.startsWith("com.fasterxml.")
+                                && !bsn.startsWith("com.google.") && !bsn.startsWith("org.glassfish.")
+                                && !bsn.startsWith("jakarta.") && !bsn.startsWith("javax."));
+                if (matches) {
+                    byId.putIfAbsent(bsn, new DiscoveredPlugin(bsn, null, sourceUri, 5, !meta.fragment()));
+                }
+            }
+        } catch (IOException ignored) {
+            // ignore
+        }
+    }
+
+    private static String toRelativePath(Path baseDir, Path target) {
+        try {
+            String rel = baseDir.toAbsolutePath().normalize()
+                    .relativize(target.toAbsolutePath().normalize())
+                    .toString().replace('\\', '/');
+            if (rel.isEmpty()) {
+                return ".";
+            }
+            return (rel.startsWith(".") || rel.startsWith("/")) ? rel : "./" + rel;
+        } catch (IllegalArgumentException e) {
+            return target.toAbsolutePath().normalize().toString();
         }
     }
 
