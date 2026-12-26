@@ -177,12 +177,15 @@ class SourceManagerTest {
         assertEquals(List.of("git", "clone", "--branch", "main", "--depth", "1",
                 CliDefaults.IDEMPIERE_MCP_REPO_URL, mcpDir.toAbsolutePath().normalize().toString()), recorded.get(0));
 
-        // Existing repo -> fetch + pull
+        // Existing repo with updateExisting=false -> skips without running any git commands
         recorded.clear();
         Files.createDirectories(mcpDir.resolve(".git"));
+        assertTrue(manager.cloneRepo(mcpDir, CliDefaults.IDEMPIERE_MCP_REPO_URL, null, false, false));
+        assertTrue(recorded.isEmpty(), "Should not touch existing repo when updateExisting is false");
+
+        // Existing repo with updateExisting=true -> runs git pull directly (no git fetch --all)
         assertTrue(manager.cloneOrUpdateRepo(mcpDir, CliDefaults.IDEMPIERE_MCP_REPO_URL, null, false));
-        assertEquals(2, recorded.size());
-        assertEquals(List.of("git", "fetch", "--all"), recorded.get(0));
-        assertEquals(List.of("git", "pull"), recorded.get(1));
+        assertEquals(1, recorded.size());
+        assertEquals(List.of("git", "pull"), recorded.get(0));
     }
 }

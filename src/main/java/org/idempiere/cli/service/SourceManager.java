@@ -128,13 +128,22 @@ public class SourceManager {
      * @return true if clone or update succeeded
      */
     public boolean cloneOrUpdateRepo(Path targetDir, String repoUrl, String branch, boolean shallow) {
+        return cloneRepo(targetDir, repoUrl, branch, shallow, true);
+    }
+
+    /**
+     * Clones a Git repository into {@code targetDir}. When {@code targetDir/.git} already exists,
+     * skips it unless {@code updateExisting} is true (in which case it runs {@code git pull} without
+     * running {@code git fetch --all}).
+     */
+    public boolean cloneRepo(Path targetDir, String repoUrl, String branch, boolean shallow, boolean updateExisting) {
         Path normalized = targetDir.toAbsolutePath().normalize();
         if (Files.exists(normalized.resolve(".git"))) {
-            System.out.println("  Updating " + normalized.getFileName() + " (" + normalized + ")...");
-            if (!runGitStep(normalized, "Failed to fetch " + normalized.getFileName(),
-                    "  Failed to fetch " + normalized.getFileName() + ".", "fetch", "--all")) {
-                return false;
+            if (!updateExisting) {
+                System.out.println("  Already cloned: " + normalized.getFileName() + " (" + normalized + ") - skipping.");
+                return true;
             }
+            System.out.println("  Updating " + normalized.getFileName() + " (" + normalized + ")...");
             if (branch != null && !branch.isBlank()) {
                 if (!runGitStep(normalized, "Failed to checkout branch " + branch,
                         "  Failed to checkout branch " + branch + ".", "checkout", branch)) {

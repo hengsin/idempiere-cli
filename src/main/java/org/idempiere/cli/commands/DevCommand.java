@@ -682,7 +682,7 @@ public class DevCommand implements Callable<Integer> {
 
     @Command(
             name = "clone",
-            description = "Clone (or pull) iDempiere core and optional official plugins (idempiere-rest, idempiere-mcp)",
+            description = "Clone iDempiere core and optional official plugins (idempiere-rest, idempiere-mcp); skips already-cloned repos unless --update is set",
             mixinStandardHelpOptions = true
     )
     public static class CloneSubcommand implements Callable<Integer> {
@@ -724,6 +724,9 @@ public class DevCommand implements Callable<Integer> {
 
         @Option(names = {"--shallow"}, description = "Use --depth 1 for faster fresh clones")
         boolean shallow;
+
+        @Option(names = {"--update"}, description = "Run git pull on already-cloned repositories (default: skip existing)")
+        boolean updateExisting;
 
         @Option(names = {"--build"}, description = "Run initial Maven verify build for cloned repositories after cloning")
         boolean buildAfter;
@@ -769,7 +772,8 @@ public class DevCommand implements Callable<Integer> {
                 System.out.println();
 
                 if (dryRun) {
-                    System.out.println("Dry-run: would clone/update repositories into " + wsDir
+                    System.out.println("Dry-run: would clone repositories into " + wsDir
+                            + (updateExisting ? " (updating existing repos via git pull)" : " (skipping already-cloned repos)")
                             + (buildAfter ? ", then run 'dev build'" : "")
                             + (initAfter ? ", then generate idempiere.dev.yaml" : "") + ".");
                     return ExitCodes.SUCCESS;
@@ -777,13 +781,13 @@ public class DevCommand implements Callable<Integer> {
 
                 Files.createDirectories(wsDir);
 
-                if (!sourceManager.cloneOrUpdateRepo(coreDir, repoUrl, branch, shallow)) {
+                if (!sourceManager.cloneRepo(coreDir, repoUrl, branch, shallow, updateExisting)) {
                     return ExitCodes.IO_ERROR;
                 }
-                if (includeRest && !sourceManager.cloneOrUpdateRepo(restDir, restUrl, restBranch, shallow)) {
+                if (includeRest && !sourceManager.cloneRepo(restDir, restUrl, restBranch, shallow, updateExisting)) {
                     return ExitCodes.IO_ERROR;
                 }
-                if (includeMcp && !sourceManager.cloneOrUpdateRepo(mcpDir, mcpUrl, mcpBranch, shallow)) {
+                if (includeMcp && !sourceManager.cloneRepo(mcpDir, mcpUrl, mcpBranch, shallow, updateExisting)) {
                     return ExitCodes.IO_ERROR;
                 }
 
