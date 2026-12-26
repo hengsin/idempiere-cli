@@ -2,8 +2,10 @@ package org.idempiere.cli.commands;
 
 import jakarta.inject.Inject;
 import org.idempiere.cli.model.DevConfig;
+import org.idempiere.cli.model.SetupConfig;
 import org.idempiere.cli.service.BundleBuildService;
 import org.idempiere.cli.service.BundleWatchService;
+import org.idempiere.cli.service.DatabaseManager;
 import org.idempiere.cli.service.DevConfigService;
 import org.idempiere.cli.service.EquinoxOverlayService;
 import org.idempiere.cli.service.IdeSyncService;
@@ -15,12 +17,14 @@ import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
 
 import java.io.Closeable;
+import java.io.Console;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Scanner;
 import java.util.Set;
@@ -35,7 +39,8 @@ import java.util.concurrent.Callable;
         description = "Launch iDempiere Equinox from an ephemeral multi-plugin overlay (no Eclipse PDE required)",
         mixinStandardHelpOptions = true,
         subcommands = {
-                DevCommand.InitSubcommand.class
+                DevCommand.InitSubcommand.class,
+                DevCommand.SetupSubcommand.class
         }
 )
 public class DevCommand implements Callable<Integer> {
@@ -410,6 +415,264 @@ public class DevCommand implements Callable<Integer> {
                 System.err.println("Error generating idempiere.dev.yaml: " + e.getMessage());
                 return ExitCodes.IO_ERROR;
             }
+        }
+    }
+
+    @Command(
+            name = "setup",
+            description = "Configure database connection, Jetty HTTP/HTTPS, keystore, and Hazelcast for an iDempiere checkout",
+            mixinStandardHelpOptions = true
+    )
+    public static class SetupSubcommand implements Callable<Integer> {
+
+        @Option(names = {"-c", "--config"}, description = "Path to idempiere.dev.yaml (used to locate runtime.idempiere when --dir is omitted)")
+        Path configPath;
+
+        @Option(names = {"--dir"}, description = "Path to iDempiere core checkout or built server product directory")
+        Path idempiereDir;
+
+        @Option(names = {"--db"}, description = "Database type: postgresql or oracle (default: postgresql)", defaultValue = "postgresql")
+        String dbType;
+
+        @Option(names = {"--db-host"}, description = "Database host (default: localhost)", defaultValue = "localhost")
+        String dbHost;
+
+        @Option(names = {"--db-port"}, description = "Database port (default: 5432 for postgresql, 1521 for oracle)")
+        Integer dbPort;
+
+        @Option(names = {"--db-name"}, description = "Database name (default: idempiere)", defaultValue = "idempiere")
+        String dbName;
+
+        @Option(names = {"--db-user"}, description = "Database user (default: adempiere)", defaultValue = "adempiere")
+        String dbUser;
+
+        @Option(names = {"--db-pass"}, description = "Database user password (or set IDEMPIERE_DB_PASS env var; default: adempiere)")
+        String dbPass;
+
+        @Option(names = {"--db-admin-pass"}, description = "Database admin password (only needed with --import-seed; or set IDEMPIERE_DB_ADMIN_PASS)")
+        String dbAdminPass;
+
+        @Option(names = {"--http-host"}, description = "Jetty HTTP bind host (default: 0.0.0.0)", defaultValue = "0.0.0.0")
+        String httpHost;
+
+        @Option(names = {"--http-port"}, description = "Jetty HTTP port (default: 8080)", defaultValue = "8080")
+        int httpPort;
+
+        @Option(names = {"--https-port"}, description = "Jetty HTTPS/SSL port (default: 8443)", defaultValue = "8443")
+        int httpsPort;
+
+        @Option(names = {"--keystore-pass"}, description = "Jetty TLS keystore password (or set IDEMPIERE_KEYSTORE_PASS; default: myPassword)")
+        String keystorePass;
+
+        @Option(names = {"--java-options"}, description = "JVM options written to idempiereEnv.properties (default: -Xmx2048M)", defaultValue = "-Xmx2048M")
+        String javaOptions;
+
+        @Option(names = {"--migrate"}, description = "Apply pending SQL migrations and sign the database after setup")
+        boolean migrate;
+
+        @Option(names = {"--import-seed"}, description = "Import seed data if the target database is empty or does not exist yet")
+        boolean importSeed;
+
+        @Option(names = {"-i", "--interactive"}, description = "Prompt interactively for database and Jetty settings")
+        boolean interactive;
+
+        @Option(names = {"--dry-run"}, description = "Validate paths and print planned setup summary without modifying files")
+        boolean dryRun;
+
+        @Inject
+        DevConfigService devConfigService;
+
+        @Inject
+        DatabaseManager databaseManager;
+
+        @Override
+        public Integer call() {
+            try {
+                String normalizedDbType = dbType != null ? dbType.trim().toLowerCase(Locale.ROOT) : "postgresql";
+                if (!"postgresql".equals(normalizedDbType) && !"oracle".equals(normalizedDbType)) {
+                    System.err.println("Error: Unsupported database type '" + dbType + "'. Use 'postgresql' or 'oracle'.");
+                    return ExitCodes.VALIDATION_ERROR;
+                }
+
+                int effectiveDbPort = dbPort != null ? dbPort : ("oracle".equals(normalizedDbType) ? 1521 : 5432);
+                String effectiveDbPass = resolveSecret(dbPass, "IDEMPIERE_DB_PASS", "adempiere");
+                String effectiveAdminPass = resolveSecret(dbAdminPass, "IDEMPIERE_DB_ADMIN_PASS", "postgres");
+                String effectiveKeystorePass = resolveSecret(keystorePass, "IDEMPIERE_KEYSTORE_PASS", "myPassword");
+
+                if (interactive) {
+                    @SuppressWarnings("resource")
+                    Scanner scanner = new Scanner(System.in);
+                    Console console = System.console();
+                    dbHost = promptText(scanner, "Database Host", dbHost);
+                    effectiveDbPort = promptPort(scanner, "Database Port", effectiveDbPort);
+                    dbName = promptText(scanner, "Database Name", dbName);
+                    dbUser = promptText(scanner, "Database User", dbUser);
+                    effectiveDbPass = promptSecret(console, scanner, "Database Password", effectiveDbPass);
+                    if (importSeed) {
+                        effectiveAdminPass = promptSecret(console, scanner, "Database Admin Password", effectiveAdminPass);
+                    }
+                    httpHost = promptText(scanner, "Jetty Bind Host", httpHost);
+                    httpPort = promptPort(scanner, "Jetty HTTP Port", httpPort);
+                    httpsPort = promptPort(scanner, "Jetty HTTPS Port", httpsPort);
+                }
+
+                if (effectiveDbPort < 1 || effectiveDbPort > 65535
+                        || httpPort < 1 || httpPort > 65535
+                        || httpsPort < 1 || httpsPort > 65535) {
+                    System.err.println("Error: Ports must be between 1 and 65535.");
+                    return ExitCodes.VALIDATION_ERROR;
+                }
+
+                Optional<Path> targetDirOpt = resolveTargetIdempiereDir();
+                if (targetDirOpt.isEmpty()) {
+                    System.err.println("Error: Could not locate iDempiere directory.");
+                    System.err.println("Pass --dir <path-to-idempiere> or create idempiere.dev.yaml first.");
+                    return ExitCodes.STATE_ERROR;
+                }
+                Path targetDir = targetDirOpt.get();
+                Path productDir = databaseManager.findProductDirectory(targetDir);
+                if (productDir == null) {
+                    System.err.println("Error: Built iDempiere server product not found under " + targetDir);
+                    System.err.println("Run './mvnw verify' in " + targetDir + " first, or pass --dir pointing to a built product.");
+                    return ExitCodes.STATE_ERROR;
+                }
+
+                SetupConfig setupConfig = new SetupConfig();
+                setupConfig.setSourceDir(targetDir);
+                setupConfig.setDbType(normalizedDbType);
+                setupConfig.setDbHost(dbHost);
+                setupConfig.setDbPort(effectiveDbPort);
+                setupConfig.setDbName(dbName);
+                setupConfig.setDbUser(dbUser);
+                setupConfig.setDbPass(effectiveDbPass);
+                setupConfig.setDbAdminPass(effectiveAdminPass);
+                setupConfig.setHttpHost(httpHost);
+                setupConfig.setHttpPort(httpPort);
+                setupConfig.setHttpsPort(httpsPort);
+                setupConfig.setKeystorePass(effectiveKeystorePass);
+                setupConfig.setJavaOptions(javaOptions);
+
+                System.out.println("iDempiere Runtime Setup (DB + Jetty + Hazelcast)");
+                System.out.println("================================================");
+                System.out.println("  iDempiere Dir: " + targetDir);
+                System.out.println("  Product Dir:   " + productDir);
+                System.out.println("  Database:      " + setupConfig.getDbConnectionString() + " (user: " + dbUser + ")");
+                System.out.println("  Jetty HTTP:    http://" + httpHost + ":" + httpPort);
+                System.out.println("  Jetty HTTPS:   https://" + httpHost + ":" + httpsPort);
+                System.out.println("  Import Seed:   " + (importSeed ? "if empty" : "no (existing DB)"));
+                System.out.println("  Migrations:    " + (migrate ? "yes" : "no"));
+                System.out.println();
+
+                if (dryRun) {
+                    System.out.println("Dry-run: would run console-setup-alt.sh and copy idempiere.properties,");
+                    System.out.println("idempiereEnv.properties, hazelcast.xml, .idpass, and jettyhome/ into " + targetDir);
+                    return ExitCodes.SUCCESS;
+                }
+
+                boolean ok = databaseManager.configureRuntime(setupConfig, importSeed, migrate);
+                if (!ok) {
+                    return ExitCodes.IO_ERROR;
+                }
+
+                System.out.println();
+                System.out.println("Runtime setup complete.");
+                System.out.println("  Generated in: " + targetDir);
+                System.out.println("    - idempiere.properties");
+                System.out.println("    - idempiereEnv.properties");
+                System.out.println("    - hazelcast.xml");
+                System.out.println("    - jettyhome/ (HTTP :" + httpPort + ", HTTPS :" + httpsPort + ")");
+                System.out.println();
+                if (devConfigService.findConfigFile(configPath, Path.of(".")).isPresent()) {
+                    System.out.println("Next: run 'idp dev' (or 'idp dev --debug --watch')");
+                } else {
+                    System.out.println("Next: run 'idp dev init <folders...>' then 'idp dev'");
+                }
+                return ExitCodes.SUCCESS;
+            } catch (Exception e) {
+                System.err.println("Error during runtime setup: " + e.getMessage());
+                return ExitCodes.IO_ERROR;
+            }
+        }
+
+        Optional<Path> resolveTargetIdempiereDir() {
+            if (idempiereDir != null) {
+                Path p = idempiereDir.toAbsolutePath().normalize();
+                return Files.isDirectory(p) ? Optional.of(p) : Optional.empty();
+            }
+            Optional<Path> cfgFile = devConfigService.findConfigFile(configPath, Path.of("."));
+            if (cfgFile.isPresent()) {
+                try {
+                    DevConfig cfg = devConfigService.load(cfgFile.get());
+                    if (cfg.getRuntime().getIdempiere() != null && !cfg.getRuntime().getIdempiere().isBlank()) {
+                        Path resolved = cfg.resolvePath(cfg.getRuntime().getIdempiere());
+                        if (Files.isDirectory(resolved)) {
+                            return Optional.of(resolved);
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // Fall back to local directory detection
+                }
+            }
+            Path cwd = Path.of(".").toAbsolutePath().normalize();
+            if (Files.isDirectory(cwd.resolve("org.idempiere.p2"))
+                    || Files.exists(cwd.resolve("console-setup-alt.sh"))) {
+                return Optional.of(cwd);
+            }
+            Path nested = cwd.resolve("idempiere");
+            if (Files.isDirectory(nested.resolve("org.idempiere.p2"))
+                    || Files.exists(nested.resolve("console-setup-alt.sh"))) {
+                return Optional.of(nested);
+            }
+            return Optional.empty();
+        }
+
+        private static String resolveSecret(String cliValue, String envVar, String fallback) {
+            if (cliValue != null && !cliValue.isEmpty()) {
+                return cliValue;
+            }
+            String fromEnv = System.getenv(envVar);
+            if (fromEnv != null && !fromEnv.isEmpty()) {
+                return fromEnv;
+            }
+            return fallback;
+        }
+
+        private static String promptText(Scanner scanner, String label, String current) {
+            System.out.print("  " + label + " [" + current + "]: ");
+            if (scanner.hasNextLine()) {
+                String line = scanner.nextLine().trim();
+                if (!line.isEmpty()) {
+                    return line;
+                }
+            }
+            return current;
+        }
+
+        private static int promptPort(Scanner scanner, String label, int current) {
+            String raw = promptText(scanner, label, String.valueOf(current));
+            try {
+                return Integer.parseInt(raw);
+            } catch (NumberFormatException e) {
+                return current;
+            }
+        }
+
+        private static String promptSecret(Console console, Scanner scanner, String label, String current) {
+            if (console != null) {
+                char[] chars = console.readPassword("  %s [********]: ", label);
+                if (chars != null && chars.length > 0) {
+                    return new String(chars);
+                }
+                return current;
+            }
+            System.out.print("  " + label + " [********]: ");
+            if (scanner.hasNextLine()) {
+                String line = scanner.nextLine().trim();
+                if (!line.isEmpty()) {
+                    return line;
+                }
+            }
+            return current;
         }
     }
 }

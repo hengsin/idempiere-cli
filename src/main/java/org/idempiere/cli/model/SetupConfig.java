@@ -20,6 +20,8 @@ public class SetupConfig {
     private String httpHost = CliDefaults.HTTP_BIND_ADDRESS;
     private int httpPort = CliDefaults.HTTP_PORT;
     private int httpsPort = CliDefaults.HTTPS_PORT;
+    private String keystorePass = "myPassword";
+    private String javaOptions = "-Xmx2048M";
     private boolean useDocker;
     private String dockerContainerName = CliDefaults.DOCKER_CONTAINER_NAME;
     private String dockerPostgresVersion = CliDefaults.DOCKER_POSTGRES_VERSION;
@@ -157,6 +159,22 @@ public class SetupConfig {
 
     public void setHttpsPort(int httpsPort) {
         this.httpsPort = httpsPort;
+    }
+
+    public String getKeystorePass() {
+        return keystorePass;
+    }
+
+    public void setKeystorePass(String keystorePass) {
+        this.keystorePass = keystorePass;
+    }
+
+    public String getJavaOptions() {
+        return javaOptions;
+    }
+
+    public void setJavaOptions(String javaOptions) {
+        this.javaOptions = javaOptions;
     }
 
     public boolean isUseDocker() {

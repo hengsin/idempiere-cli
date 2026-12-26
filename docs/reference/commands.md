@@ -108,9 +108,11 @@ Includes:
 ## Deploy & Distribution
 
 ### `dev`
-Auto-generate `idempiere.dev.yaml` (`dev init`) or launch iDempiere Equinox from an ephemeral, non-mutating overlay (no Eclipse PDE required).
+Auto-generate `idempiere.dev.yaml` (`dev init`), configure DB + Jetty + Hazelcast for an iDempiere checkout (`dev setup`), or launch iDempiere Equinox from an ephemeral, non-mutating overlay (no Eclipse PDE required).
 
 ```bash
+idempiere-cli dev setup --db-host localhost --db-name idempiere --db-user adempiere --db-pass adempiere --http-port 8080 --https-port 8443
+idempiere-cli dev setup -i                                # Interactive DB + Jetty setup (supports --migrate / --import-seed)
 idempiere-cli dev init                                    # Core only (no subfolder scan)
 idempiere-cli dev init idempiere idempiere-rest idempiere-mcp   # Scan ONLY the listed folders
 idempiere-cli dev init -i                                 # Interactive plugin picker

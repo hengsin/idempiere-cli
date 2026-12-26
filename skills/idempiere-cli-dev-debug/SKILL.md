@@ -16,7 +16,20 @@ Before running any Maven build after editing code:
 3. If Equinox is running without `--watch`, run `idempiere-cli reload <bundle-id> --build`.
 4. If no Equinox server is running, use `idempiere-cli test [Class#method]` for unit tests or `idempiere-cli dev --build` to launch and test live.
 
-## 1. Define `idempiere.dev.yaml`
+## 1. Configure DB + Jetty and `idempiere.dev.yaml`
+
+On a fresh built checkout without `idempiere.properties` / `jettyhome/`:
+
+```bash
+# Connect to an existing DB and configure Jetty + Hazelcast + keystore
+idempiere-cli dev setup --db-host localhost --db-port 5432 --db-name idempiere \
+  --db-user adempiere --http-port 8080 --https-port 8443
+
+# Generate idempiere.dev.yaml from explicit folders
+idempiere-cli dev init idempiere idempiere-rest idempiere-mcp
+```
+
+Example `idempiere.dev.yaml`:
 
 ```yaml
 runtime:

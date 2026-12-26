@@ -16,6 +16,22 @@ idempiere-cli setup-dev-env --ide=vscode --with-docker --non-interactive
 # Alternatives: --ide=zed or --ide=none
 ```
 
+If you already cloned and built iDempiere (`./mvnw verify`) and want to connect it to an existing database (setting up `idempiere.properties`, `idempiereEnv.properties`, `hazelcast.xml`, TLS keystore, and `jettyhome/`):
+
+```bash
+# Connect a fresh built checkout to an existing database + configure Jetty ports
+idempiere-cli dev setup \
+  --db-host localhost --db-port 5432 --db-name idempiere \
+  --db-user adempiere --db-pass adempiere \
+  --http-port 8080 --https-port 8443
+
+# Interactive prompt (masks passwords)
+idempiere-cli dev setup -i
+
+# Also apply pending migrations (or pass --import-seed for an empty DB)
+idempiere-cli dev setup --db-name idempiere --http-port 9090 --https-port 9443 --migrate
+```
+
 ## 1. Generate `idempiere.dev.yaml`
 
 Run `dev init` in your workspace directory (parent of `idempiere/` and your plugin repos). Subfolders are **not** scanned by default — pass the exact folders you want, use `-i` for an interactive picker, or pass `--scan`:
