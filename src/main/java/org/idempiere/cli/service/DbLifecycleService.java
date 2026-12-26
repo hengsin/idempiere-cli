@@ -4,6 +4,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.idempiere.cli.model.DbConfig;
 import org.idempiere.cli.model.DevConfig;
+import org.idempiere.cli.service.check.DockerCheck;
 import org.idempiere.cli.util.CliDefaults;
 
 import java.io.IOException;
@@ -194,7 +195,7 @@ public class DbLifecycleService {
     public List<String> buildSnapshotCommand(DbConfig db, Path outFile, String dockerContainer) {
         List<String> cmd = new ArrayList<>();
         if (dockerContainer != null && !dockerContainer.isBlank()) {
-            cmd.add("docker");
+            cmd.add(DockerCheck.resolveDockerCommand(processRunner));
             cmd.add("exec");
             cmd.add("-e");
             cmd.add("PGPASSWORD");
@@ -223,7 +224,7 @@ public class DbLifecycleService {
     public List<String> buildRestoreCommand(DbConfig db, Path dumpFile, String dockerContainer) {
         List<String> cmd = new ArrayList<>();
         if (dockerContainer != null && !dockerContainer.isBlank()) {
-            cmd.add("docker");
+            cmd.add(DockerCheck.resolveDockerCommand(processRunner));
             cmd.add("exec");
             cmd.add("-i");
             cmd.add("-e");

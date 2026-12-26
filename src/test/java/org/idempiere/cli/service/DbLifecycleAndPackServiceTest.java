@@ -60,7 +60,7 @@ class DbLifecycleAndPackServiceTest {
         assertTrue(snapCmd.contains("pg_dump"));
 
         List<String> dockerRestoreCmd = dbLifecycleService.buildRestoreCommand(db, outDump, "idempiere-pg");
-        assertTrue(dockerRestoreCmd.contains("docker"));
+        assertTrue(dockerRestoreCmd.get(0).endsWith("docker") || dockerRestoreCmd.get(0).endsWith("docker.exe"));
         assertTrue(dockerRestoreCmd.contains("pg_restore"));
         assertFalse(String.join(" ", dockerRestoreCmd).contains("super-secret-value"));
 

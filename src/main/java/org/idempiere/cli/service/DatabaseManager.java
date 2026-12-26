@@ -3,6 +3,7 @@ package org.idempiere.cli.service;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.idempiere.cli.model.SetupConfig;
+import org.idempiere.cli.service.check.DockerCheck;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.nio.file.Files;
@@ -199,8 +200,9 @@ public class DatabaseManager {
         }
 
         // Create new container
+        String dockerCmd = resolveDockerCmd();
         int exitCode = processRunner.runLive(
-                "docker", "run", "-d",
+                dockerCmd, "run", "-d",
                 "--name", containerName,
                 "-p", config.getDbPort() + ":5432",
                 "-e", "POSTGRES_PASSWORD=" + config.getDbAdminPass(),
@@ -235,8 +237,9 @@ public class DatabaseManager {
 
         // Create new container using gvenzl/oracle-xe image
         // This image supports APP_USER and APP_USER_PASSWORD environment variables
+        String dockerCmd = resolveDockerCmd();
         int exitCode = processRunner.runLive(
-                "docker", "run", "-d",
+                dockerCmd, "run", "-d",
                 "--name", containerName,
                 "-p", config.getDbPort() + ":1521",
                 "-e", "ORACLE_PASSWORD=" + config.getDbAdminPass(),
@@ -268,14 +271,15 @@ public class DatabaseManager {
     }
 
     private ExistingContainerResult ensureExistingContainerReady(String containerName) {
-        ProcessRunner.RunResult inspectResult = processRunner.run("docker", "inspect", containerName);
+        String dockerCmd = resolveDockerCmd();
+        ProcessRunner.RunResult inspectResult = processRunner.run(dockerCmd, "inspect", containerName);
         if (!inspectResult.isSuccess()) {
             return ExistingContainerResult.NOT_FOUND;
         }
 
         System.out.println("  Container '" + containerName + "' already exists.");
         ProcessRunner.RunResult runningState = processRunner.run(
-                "docker", "inspect", "-f", "{{.State.Running}}", containerName
+                dockerCmd, "inspect", "-f", "{{.State.Running}}", containerName
         );
         if (runningState.isSuccess() && "true".equals(runningState.output().trim())) {
             System.out.println("  Container is already running.");
@@ -283,7 +287,7 @@ public class DatabaseManager {
         }
 
         System.out.println("  Starting existing container...");
-        int startExit = processRunner.runLive("docker", "start", containerName);
+        int startExit = processRunner.runLive(dockerCmd, "start", containerName);
         return startExit == 0 ? ExistingContainerResult.READY : ExistingContainerResult.FAILED;
     }
 
@@ -333,7 +337,7 @@ public class DatabaseManager {
         if ("postgresql".equals(config.getDbType())) {
             if (config.isUseDocker()) {
                 ProcessRunner.RunResult result = processRunner.run(
-                        "docker", "exec", config.getDockerContainerName(),
+                        resolveDockerCmd(), "exec", config.getDockerContainerName(),
                         "psql", "-U", config.getDbUser(), "-d", config.getDbName(), "-c", "SELECT 1"
                 );
                 return result.isSuccess();
@@ -360,7 +364,7 @@ public class DatabaseManager {
         if ("postgresql".equals(config.getDbType())) {
             if (config.isUseDocker()) {
                 ProcessRunner.RunResult result = processRunner.run(
-                        "docker", "exec", config.getDockerContainerName(),
+                        resolveDockerCmd(), "exec", config.getDockerContainerName(),
                         "psql", "-U", "postgres", "-c", "SELECT 1"
                 );
                 return result.isSuccess();
@@ -793,7 +797,7 @@ public class DatabaseManager {
             if (config.isUseDocker()) {
                 // Use docker exec to run psql inside the container
                 result = processRunner.run(
-                        "docker", "exec", config.getDockerContainerName(),
+                        resolveDockerCmd(), "exec", config.getDockerContainerName(),
                         "psql", "-U", config.getDbUser(),
                         "-d", config.getDbName(),
                         "-tAc", "SELECT COUNT(*) FROM ad_client"
@@ -853,6 +857,7 @@ public class DatabaseManager {
 
     /**
      * Check Docker daemon status with detailed information.
+     * On WSL/WSLg, also falls back to Windows Docker Desktop ({@code docker.exe}) if {@code docker} fails.
      * @return the current Docker status
      */
     public DockerStatus getDockerStatus() {
@@ -861,8 +866,15 @@ public class DatabaseManager {
             return DockerStatus.RUNNING;
         }
 
-        // On Linux, check if it's a permission issue (user not in docker group)
-        if (IS_LINUX) {
+        if (DockerCheck.isWsl()) {
+            String wslCmd = DockerCheck.resolveDockerCommand(processRunner);
+            if (!"docker".equals(wslCmd)) {
+                return DockerStatus.RUNNING;
+            }
+        }
+
+        // On Linux (non-WSL), check if it's a permission issue (user not in docker group)
+        if (IS_LINUX && !DockerCheck.isWsl()) {
             String output = result.output();
             if (output != null && (
                     output.contains("permission denied") ||
@@ -874,6 +886,10 @@ public class DatabaseManager {
         }
 
         return DockerStatus.NOT_RUNNING;
+    }
+
+    private String resolveDockerCmd() {
+        return DockerCheck.resolveDockerCommand(processRunner);
     }
 
     /**
@@ -952,7 +968,7 @@ public class DatabaseManager {
 
     private ProcessRunner.RunResult runOracleQueryInDocker(String containerName, String connStr, String sql) {
         String command = "echo \"" + escapeForShell(sql) + "\" | sqlplus -S -L " + connStr;
-        return processRunner.run("docker", "exec", containerName, "sh", "-lc", command);
+        return processRunner.run(resolveDockerCmd(), "exec", containerName, "sh", "-lc", command);
     }
 
     private ProcessRunner.RunResult runOracleQueryLocal(String connStr, String sql) {
