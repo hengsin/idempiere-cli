@@ -158,7 +158,9 @@ Synchronize JDT LS `.classpath` files and generate editor debug/workspace config
 idempiere-cli ide sync
 idempiere-cli ide sync --ide=vscode
 idempiere-cli ide restore
-idempiere-cli ide ai-init --dir=./my-plugin
+idempiere-cli ide ai-init --global             # Install skill globally into ~/.agents/skills/ (works across all repos including core)
+idempiere-cli ide ai-init --dir=./my-plugin    # Scaffold AGENTS.md + .agents/skills/ in a plugin or workspace
+idempiere-cli ide ai-init --dir=./my-plugin --append  # Idempotently append/update a fenced section in existing AGENTS.md
 ```
 
 ### `db`

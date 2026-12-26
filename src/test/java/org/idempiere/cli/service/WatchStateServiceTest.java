@@ -68,12 +68,25 @@ class WatchStateServiceTest {
         assertTrue(watchStateService.readActiveStatus(config).isEmpty());
         assertFalse(Files.exists(watchFile));
 
-        // 7. Upgraded ai-init templates include anti-race protocol
+        // 7. Upgraded ai-init templates include anti-race protocol and idempotent --append fencing
         String agents = IdeCommand.AiInitSubcommand.renderAgentsMd("org.example.plugin", true);
         assertTrue(agents.contains("Dev Watcher: ACTIVE"));
         assertTrue(agents.contains("Do NOT run `./mvnw` or `mvn` manually"));
         String skill = IdeCommand.AiInitSubcommand.renderSkillMd();
         assertTrue(skill.contains("idempiere-cli reload --status"));
         assertTrue(skill.contains("do NOT invoke `./mvnw` or `mvn`"));
+
+        String existing = "# Custom AGENTS.md\n\nKeep my existing rules.\n";
+        String appended = IdeCommand.AiInitSubcommand.upsertAgentsBlock(existing, "org.example.plugin");
+        assertTrue(appended.startsWith("# Custom AGENTS.md"));
+        assertTrue(appended.contains("Keep my existing rules."));
+        assertTrue(appended.contains(IdeCommand.AiInitSubcommand.BLOCK_START));
+        assertTrue(appended.contains("idempiere-cli reload org.example.plugin --build"));
+
+        // Re-running upsert replaces the fenced block cleanly without duplication
+        String updated = IdeCommand.AiInitSubcommand.upsertAgentsBlock(appended, "org.example.renamed");
+        assertEquals(1, updated.split(IdeCommand.AiInitSubcommand.BLOCK_START, -1).length - 1);
+        assertTrue(updated.contains("idempiere-cli reload org.example.renamed --build"));
+        assertFalse(updated.contains("org.example.plugin"));
     }
 }

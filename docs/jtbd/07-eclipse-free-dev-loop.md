@@ -181,5 +181,12 @@ When `dev --watch` runs alongside an AI coding agent (Antigravity, Codex, Claude
 Generate a tailored `AGENTS.md`, `.agents/skills/idempiere-cli-dev-debug/SKILL.md`, and `CLAUDE.md` / `GEMINI.md` pointers for any plugin or workspace so AI agents check `reload --status` instead of launching competing `./mvnw` builds:
 
 ```bash
+# Recommended for all repos (including unmodified iDempiere core): install the skill globally once
+idempiere-cli ide ai-init --global
+
+# Or scaffold AGENTS.md + .agents/skills/ in a plugin or parent workspace
 idempiere-cli ide ai-init --dir=./my-plugin
+
+# Or idempotently append a fenced idempiere-cli block to an existing AGENTS.md
+idempiere-cli ide ai-init --dir=./my-plugin --append
 ```

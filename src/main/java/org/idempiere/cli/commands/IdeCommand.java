@@ -146,9 +146,18 @@ public class IdeCommand {
     )
     public static class AiInitSubcommand implements Callable<Integer> {
 
+        public static final String BLOCK_START = "<!-- idempiere-cli:start -->";
+        public static final String BLOCK_END = "<!-- idempiere-cli:end -->";
+
         @Option(names = {"--dir"}, description = "Target plugin or workspace directory (default: current directory)",
                 defaultValue = ".")
         Path targetDir;
+
+        @Option(names = {"--global"}, description = "Install idempiere-cli-dev-debug skill globally into ~/.agents/skills/ (works across all repos without modifying tracked files)")
+        boolean globalInstall;
+
+        @Option(names = {"--append"}, description = "Append/update a fenced idempiere-cli section inside an existing AGENTS.md instead of skipping or overwriting")
+        boolean append;
 
         @Option(names = {"--force"}, description = "Overwrite existing AGENTS.md, skill, and pointer files")
         boolean force;
@@ -165,6 +174,10 @@ public class IdeCommand {
         @Override
         public Integer call() {
             try {
+                if (globalInstall) {
+                    return installGlobalSkill(Path.of(System.getProperty("user.home")));
+                }
+
                 Path dir = targetDir.toAbsolutePath().normalize();
                 if (!Files.isDirectory(dir)) {
                     System.err.println("Error: Target directory does not exist: " + dir);
@@ -177,8 +190,19 @@ public class IdeCommand {
                 boolean isPlugin = metaOpt.isPresent();
 
                 Path agentsMd = dir.resolve("AGENTS.md");
-                if (Files.exists(agentsMd) && !force) {
-                    System.out.println("Skipped existing " + agentsMd + " (use --force to overwrite).");
+                if (Files.exists(agentsMd)) {
+                    if (append) {
+                        String existing = Files.readString(agentsMd, StandardCharsets.UTF_8);
+                        String updated = upsertAgentsBlock(existing, bundleName);
+                        Files.writeString(agentsMd, updated, StandardCharsets.UTF_8);
+                        System.out.println("Updated fenced idempiere-cli section in: " + agentsMd);
+                    } else if (force) {
+                        Files.writeString(agentsMd, renderAgentsMd(bundleName, isPlugin), StandardCharsets.UTF_8);
+                        System.out.println("Overwrote: " + agentsMd);
+                    } else {
+                        System.out.println("Skipped existing " + agentsMd
+                                + " (use --append to add a fenced section, or --force to overwrite).");
+                    }
                 } else {
                     Files.writeString(agentsMd, renderAgentsMd(bundleName, isPlugin), StandardCharsets.UTF_8);
                     System.out.println("Created: " + agentsMd);
@@ -199,7 +223,7 @@ public class IdeCommand {
 
                 if (!noSkills) {
                     Path skillFile = dir.resolve(".agents/skills/idempiere-cli-dev-debug/SKILL.md");
-                    if (Files.exists(skillFile) && !force) {
+                    if (Files.exists(skillFile) && !force && !append) {
                         System.out.println("Skipped existing " + skillFile + " (use --force to overwrite).");
                     } else {
                         Files.createDirectories(skillFile.getParent());
@@ -212,6 +236,55 @@ public class IdeCommand {
                 System.err.println("Error scaffolding AI agent rules: " + e.getMessage());
                 return ExitCodes.IO_ERROR;
             }
+        }
+
+        private int installGlobalSkill(Path userHome) throws Exception {
+            Path agentsSkill = userHome.resolve(".agents/skills/idempiere-cli-dev-debug/SKILL.md");
+            Files.createDirectories(agentsSkill.getParent());
+            Files.writeString(agentsSkill, renderSkillMd(), StandardCharsets.UTF_8);
+            System.out.println("Installed global skill: " + agentsSkill);
+
+            // Also mirror to ~/.claude/skills/ if it exists as a separate non-symlink directory
+            Path claudeSkillsDir = userHome.resolve(".claude/skills");
+            if (Files.isDirectory(claudeSkillsDir) && !Files.isSymbolicLink(claudeSkillsDir)) {
+                Path claudeSkill = claudeSkillsDir.resolve("idempiere-cli-dev-debug/SKILL.md");
+                Files.createDirectories(claudeSkill.getParent());
+                Files.writeString(claudeSkill, renderSkillMd(), StandardCharsets.UTF_8);
+                System.out.println("Installed global skill: " + claudeSkill);
+            }
+            System.out.println("All AI agents reading ~/.agents/skills/ will now prefer idempiere-cli (idp) across every iDempiere repo.");
+            return ExitCodes.SUCCESS;
+        }
+
+        /**
+         * Idempotently appends or replaces a fenced {@code <!-- idempiere-cli:start --> ... <!-- idempiere-cli:end -->}
+         * section in an existing {@code AGENTS.md} without modifying surrounding content.
+         */
+        public static String upsertAgentsBlock(String existingContent, String bundleName) {
+            String block = renderFencedBlock(bundleName);
+            int startIdx = existingContent.indexOf(BLOCK_START);
+            int endIdx = existingContent.indexOf(BLOCK_END);
+            if (startIdx >= 0 && endIdx > startIdx) {
+                String before = existingContent.substring(0, startIdx);
+                String after = existingContent.substring(endIdx + BLOCK_END.length());
+                return before + block + after;
+            }
+            String trimmed = existingContent.endsWith("\n") ? existingContent : existingContent + "\n";
+            return trimmed + "\n" + block + "\n";
+        }
+
+        public static String renderFencedBlock(String bundleName) {
+            return """
+                    %s
+                    ## iDempiere CLI Build & Verification (`idempiere-cli` / `idp`)
+
+                    Always prefer `idempiere-cli` (or short alias `idp`) over raw `./mvnw` / `mvn` commands so builds do not race with `dev --watch`:
+
+                    1. Run `idempiere-cli reload --status` first.
+                    2. If `Dev Watcher: ACTIVE`: **do NOT run `./mvnw` or `mvn` manually** — `dev --watch` automatically compiles (`tycho-compiler` + `tycho-ds`) and hot-reloads changed bundles. Re-run `idempiere-cli reload --status` to confirm `[SUCCESS]` and `INSTALLED: 0`.
+                    3. If Equinox is running without `--watch`: run `idempiere-cli reload %s --build`.
+                    4. If nothing is running: use `idempiere-cli test [TestClass#method]` for tests or `idempiere-cli dev --build` for live testing.
+                    %s""".formatted(BLOCK_START, bundleName, BLOCK_END);
         }
 
         public static String renderAgentsMd(String bundleName, boolean isPlugin) {
