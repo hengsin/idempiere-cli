@@ -44,6 +44,9 @@ class IdeSyncServiceTest {
         Path baseJar = OsgiManifestReaderTest.createJarWithManifest(
                 pluginsDir.resolve("org.adempiere.base_14.0.0.jar"),
                 "Manifest-Version: 1.0\nBundle-SymbolicName: org.adempiere.base\nBundle-Version: 14.0.0\n");
+        Path dsAnnotationsJar = OsgiManifestReaderTest.createJarWithManifest(
+                pluginsDir.resolve("org.osgi.service.component.annotations_1.5.1.jar"),
+                "Manifest-Version: 1.0\nBundle-SymbolicName: org.osgi.service.component.annotations\nBundle-Version: 1.5.1\n");
         Path gsonJar = OsgiManifestReaderTest.createJarWithManifest(
                 pluginsDir.resolve("com.google.gson_2.9.0.jar"),
                 "Manifest-Version: 1.0\nBundle-SymbolicName: com.google.gson\nBundle-Version: 2.9.0\n"
@@ -57,14 +60,25 @@ class IdeSyncServiceTest {
                         + "Fragment-Host: org.eclipse.jetty.servlet-api\n"
                         + "Export-Package: javax.servlet.http;version=\"4.0.6\"\n");
 
-        // Provide a workspace -sources.jar for org.adempiere.base
+        // Provide a local core source module for org.adempiere.base (with src/ and PDE .classpath)
         Path baseModule = idempiereRoot.resolve("org.adempiere.base");
         Files.createDirectories(baseModule.resolve("META-INF"));
-        Files.createDirectories(baseModule.resolve("target"));
+        Files.createDirectories(baseModule.resolve("src"));
+        Files.createDirectories(baseModule.resolve("target/classes"));
         Files.writeString(baseModule.resolve("META-INF/MANIFEST.MF"),
-                "Manifest-Version: 1.0\nBundle-SymbolicName: org.adempiere.base\nBundle-Version: 14.0.0.qualifier\n");
-        Path baseSourcesJar = baseModule.resolve("target/org.adempiere.base-14.0.0-SNAPSHOT-sources.jar");
-        Files.writeString(baseSourcesJar, "fake-zip");
+                "Manifest-Version: 1.0\nBundle-SymbolicName: org.adempiere.base\nBundle-Version: 14.0.0.qualifier\n"
+                        + "Import-Package: com.google.gson;version=\"[2.9.0,3.0.0)\"\n");
+        String originalBaseClasspath = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <classpath>
+                \t<classpathentry kind="con" path="org.eclipse.jdt.launching.JRE_CONTAINER"/>
+                \t<classpathentry kind="con" path="org.eclipse.pde.core.requiredPlugins"/>
+                \t<classpathentry kind="src" path="src"/>
+                \t<classpathentry kind="output" path="target/classes"/>
+                </classpath>
+                """;
+        Path baseClasspathFile = baseModule.resolve(".classpath");
+        Files.writeString(baseClasspathFile, originalBaseClasspath, StandardCharsets.UTF_8);
 
         // Local plugin with PDE .classpath
         Path pluginDir = tempDir.resolve("my-plugin");
@@ -108,14 +122,21 @@ class IdeSyncServiceTest {
 
         IdeSyncService.SyncResult syncResult = ideSyncService.sync(config, runtime, "all", "idempiere-dev.code-workspace");
 
-        assertEquals(1, syncResult.syncedClasspaths().size());
+        assertEquals(2, syncResult.syncedClasspaths().size());
         assertTrue(syncResult.unresolvedDependencies().isEmpty(),
                 "Expected all dependencies resolved, got: " + syncResult.unresolvedDependencies());
 
+        // Core module .classpath should also be synced
+        String syncedBaseXml = Files.readString(baseClasspathFile, StandardCharsets.UTF_8);
+        assertFalse(syncedBaseXml.contains("org.eclipse.pde.core.requiredPlugins"));
+        assertTrue(syncedBaseXml.contains(gsonJar.toAbsolutePath().toString()));
+
         String syncedXml = Files.readString(classpathFile, StandardCharsets.UTF_8);
         assertFalse(syncedXml.contains("org.eclipse.pde.core.requiredPlugins"));
-        assertTrue(syncedXml.contains(baseJar.toAbsolutePath().toString()));
-        assertTrue(syncedXml.contains("sourcepath=\"" + baseSourcesJar.toAbsolutePath() + "\""));
+        assertTrue(syncedXml.contains(baseModule.resolve("target/classes").toAbsolutePath().toString()));
+        assertTrue(syncedXml.contains("sourcepath=\"" + baseModule.resolve("src").toAbsolutePath() + "\""));
+        assertTrue(syncedXml.contains(dsAnnotationsJar.toAbsolutePath().toString()),
+                "Compile-only OSGi DS annotations JAR should be included automatically");
         assertTrue(syncedXml.contains(gsonJar.toAbsolutePath().toString()));
         assertTrue(syncedXml.contains(servletHostJar.toAbsolutePath().toString()),
                 "Fragment-Host JAR must be included when a fragment exports an imported package");
@@ -123,14 +144,18 @@ class IdeSyncServiceTest {
 
         // Verify generated VS Code, Zed, and workspace files
         assertTrue(Files.isRegularFile(tempDir.resolve(".vscode/launch.json")));
+        assertTrue(Files.isRegularFile(tempDir.resolve(".vscode/settings.json")));
         assertTrue(Files.isRegularFile(tempDir.resolve(".zed/debug.json")));
         assertTrue(Files.isRegularFile(tempDir.resolve("idempiere-dev.code-workspace")));
         assertTrue(Files.readString(tempDir.resolve(".vscode/launch.json")).contains("5005"));
+        assertTrue(Files.readString(tempDir.resolve(".vscode/launch.json")).contains("stepFilters"));
+        assertTrue(Files.readString(tempDir.resolve(".vscode/settings.json")).contains("\"java.import.maven.enabled\" : false"));
         assertTrue(Files.readString(tempDir.resolve(".zed/debug.json")).contains("5005"));
 
-        // Verify restore brings back exact original PDE .classpath
+        // Verify restore brings back exact original PDE .classpath for both core and plugin
         IdeSyncService.RestoreResult restoreResult = ideSyncService.restore(config);
-        assertEquals(1, restoreResult.restoredFiles().size());
+        assertEquals(2, restoreResult.restoredFiles().size());
+        assertEquals(originalBaseClasspath, Files.readString(baseClasspathFile, StandardCharsets.UTF_8));
         assertEquals(originalClasspath, Files.readString(classpathFile, StandardCharsets.UTF_8));
     }
 }

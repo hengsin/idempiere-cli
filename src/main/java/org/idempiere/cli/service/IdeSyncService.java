@@ -60,14 +60,15 @@ public class IdeSyncService {
 
     private record BundleIndex(
             Map<String, OsgiManifestReader.BundleMetadata> byBsn,
-            Map<String, OsgiManifestReader.BundleMetadata> byExportedPackage,
+            Map<String, List<OsgiManifestReader.BundleMetadata>> byExportedPackage,
+            Map<String, List<String>> fragmentsByHost,
             Map<String, Path> sourceByBsn
     ) {
     }
 
     /**
-     * Synchronizes JDT LS {@code .classpath} files for all local source plugins / core overrides
-     * and generates VS Code / Zed debug & workspace configurations.
+     * Synchronizes JDT LS {@code .classpath} files for all local core source modules and local
+     * {@code path:} plugins, and generates VS Code / Zed debug & workspace configurations.
      */
     public SyncResult sync(
             DevConfig config,
@@ -79,19 +80,19 @@ public class IdeSyncService {
         Path backupDir = baseDir.resolve(".idp").resolve("backups");
         Files.createDirectories(backupDir);
 
-        // 1. Collect all local source bundle directories (path: plugins + coreOverrides)
-        List<Path> localBundleDirs = new ArrayList<>();
-        for (Path coreOverride : devConfigService.resolveCoreOverridePaths(config, runtime.idempiereRoot())) {
-            localBundleDirs.add(coreOverride);
-        }
+        // 1. Collect all local source bundle directories (core source modules + path: plugins)
+        List<Path> coreSourceDirs = devConfigService.discoverCoreSourceModules(runtime.idempiereRoot());
+        List<Path> localPluginDirs = new ArrayList<>();
         for (DevConfig.PluginEntry entry : config.getPlugins()) {
             if (entry.isLocalPath()) {
                 Path resolved = config.resolvePath(entry.getPath());
                 if (resolved != null && Files.isDirectory(resolved)) {
-                    localBundleDirs.add(resolved);
+                    localPluginDirs.add(resolved);
                 }
             }
         }
+        List<Path> localBundleDirs = new ArrayList<>(coreSourceDirs);
+        localBundleDirs.addAll(localPluginDirs);
 
         // 2. Build unified bundle, export-package, and sources index
         BundleIndex index = buildBundleIndex(config, runtime, localBundleDirs);
@@ -126,11 +127,20 @@ public class IdeSyncService {
             Files.writeString(classpathFile, newClasspath, StandardCharsets.UTF_8);
             syncedClasspaths.add(classpathFile);
 
-            // Ensure .project exists so JDT LS imports the folder cleanly
+            // Ensure clean JDT-only .project (strips m2e/PDE natures that trigger broken Maven builds in JDT LS)
             Path projectFile = bundleDir.resolve(".project");
-            if (!Files.exists(projectFile)) {
-                Files.writeString(projectFile, generateMinimalProjectXml(meta.symbolicName()), StandardCharsets.UTF_8);
+            Path projectBackupFile = backupDir.resolve(meta.symbolicName() + ".project.bak");
+            Path projectBackupMetaFile = backupDir.resolve(meta.symbolicName() + ".project.path");
+            if (Files.isRegularFile(projectFile) && !Files.exists(projectBackupFile)) {
+                String currentProject = Files.readString(projectFile, StandardCharsets.UTF_8);
+                if (!currentProject.contains(GENERATED_MARKER)) {
+                    Files.copy(projectFile, projectBackupFile, StandardCopyOption.REPLACE_EXISTING);
+                    Files.writeString(projectBackupMetaFile, projectFile.toAbsolutePath().toString(), StandardCharsets.UTF_8);
+                }
             }
+            Path templateProject = Files.isRegularFile(projectBackupFile) ? projectBackupFile : projectFile;
+            String projectName = readProjectName(templateProject, meta.symbolicName());
+            Files.writeString(projectFile, generateMinimalProjectXml(projectName), StandardCharsets.UTF_8);
         }
 
         // 4. Generate editor configs (.vscode/launch.json, .zed/debug.json, .code-workspace)
@@ -146,11 +156,15 @@ public class IdeSyncService {
             Files.writeString(launchJson, buildVscodeLaunchJson(mapper, jdwpPort), StandardCharsets.UTF_8);
             generatedEditorFiles.add(launchJson);
 
+            Path settingsJson = vscodeDir.resolve("settings.json");
+            Files.writeString(settingsJson, buildVscodeSettingsJson(mapper), StandardCharsets.UTF_8);
+            generatedEditorFiles.add(settingsJson);
+
             String wsName = (workspaceFileName != null && !workspaceFileName.isBlank())
                     ? workspaceFileName
                     : "idempiere-dev.code-workspace";
             Path wsFile = baseDir.resolve(wsName);
-            Files.writeString(wsFile, buildCodeWorkspaceJson(mapper, baseDir, localBundleDirs, runtime, jdwpPort),
+            Files.writeString(wsFile, buildCodeWorkspaceJson(mapper, baseDir, localPluginDirs, !coreSourceDirs.isEmpty(), runtime, jdwpPort),
                     StandardCharsets.UTF_8);
             generatedEditorFiles.add(wsFile);
         }
@@ -167,7 +181,7 @@ public class IdeSyncService {
     }
 
     /**
-     * Restores all original {@code .classpath} files backed up during {@link #sync}.
+     * Restores all original {@code .classpath} and {@code .project} files backed up during {@link #sync}.
      */
     public RestoreResult restore(DevConfig config) throws IOException {
         Path baseDir = config.getConfigDir() != null ? config.getConfigDir() : Path.of(".").toAbsolutePath().normalize();
@@ -182,14 +196,21 @@ public class IdeSyncService {
 
         List<Path> metaFiles;
         try (Stream<Path> stream = Files.list(backupDir)) {
-            metaFiles = stream.filter(p -> p.getFileName().toString().endsWith(".classpath.path")).sorted().toList();
+            metaFiles = stream
+                    .filter(p -> {
+                        String n = p.getFileName().toString();
+                        return n.endsWith(".classpath.path") || n.endsWith(".project.path");
+                    })
+                    .sorted()
+                    .toList();
         }
 
         for (Path metaFile : metaFiles) {
-            String baseName = metaFile.getFileName().toString().replace(".classpath.path", "");
-            Path bakFile = backupDir.resolve(baseName + ".classpath.bak");
+            String metaName = metaFile.getFileName().toString();
+            String bakName = metaName.substring(0, metaName.length() - ".path".length()) + ".bak";
+            Path bakFile = backupDir.resolve(bakName);
             if (!Files.isRegularFile(bakFile)) {
-                warnings.add("Missing backup content for " + baseName);
+                warnings.add("Missing backup content for " + bakName);
                 continue;
             }
             Path targetPath = Path.of(Files.readString(metaFile, StandardCharsets.UTF_8).trim());
@@ -211,15 +232,16 @@ public class IdeSyncService {
             List<Path> localBundleDirs
     ) throws IOException {
         Map<String, OsgiManifestReader.BundleMetadata> byBsn = new LinkedHashMap<>();
-        Map<String, OsgiManifestReader.BundleMetadata> byPkg = new LinkedHashMap<>();
+        Map<String, List<OsgiManifestReader.BundleMetadata>> byPkg = new LinkedHashMap<>();
+        Map<String, List<String>> fragmentsByHost = new LinkedHashMap<>();
         Map<String, Path> sourceByBsn = new LinkedHashMap<>();
 
         // 1. Base product plugins
-        indexDirectory(runtime.productDir().resolve("plugins"), byBsn, byPkg, sourceByBsn);
+        indexDirectory(runtime.productDir().resolve("plugins"), byBsn, byPkg, fragmentsByHost, sourceByBsn);
 
         // 2. Core p2 repo plugins (may contain additional source bundles)
         if (runtime.p2RepositoryDir() != null) {
-            indexDirectory(runtime.p2RepositoryDir().resolve("plugins"), byBsn, byPkg, sourceByBsn);
+            indexDirectory(runtime.p2RepositoryDir().resolve("plugins"), byBsn, byPkg, fragmentsByHost, sourceByBsn);
         }
 
         // 3. Declared p2 plugin repos
@@ -230,7 +252,7 @@ public class IdeSyncService {
             Path p2Repo = devConfigService.resolveP2RepositoryPath(config, entry.getSource());
             if (p2Repo != null && Files.isDirectory(p2Repo)) {
                 Path p2Plugins = Files.isDirectory(p2Repo.resolve("plugins")) ? p2Repo.resolve("plugins") : p2Repo;
-                indexDirectory(p2Plugins, byBsn, byPkg, sourceByBsn);
+                indexDirectory(p2Plugins, byBsn, byPkg, fragmentsByHost, sourceByBsn);
 
                 // Discover sibling module *-sources.jar or src/ in the same git repo (e.g. idempiere-rest)
                 Path repoRoot = p2Repo.getParent() != null && p2Repo.getParent().getParent() != null
@@ -247,12 +269,19 @@ public class IdeSyncService {
             discoverWorkspaceSources(runtime.idempiereRoot(), sourceByBsn);
         }
 
-        // 5. Index local source bundles (taking precedence for their own BSN + src folder)
+        // 5. Index local source bundles (prefer compiled local classes when available, always attach src/)
         for (Path localDir : localBundleDirs) {
             manifestReader.read(localDir).ifPresent(meta -> {
-                byBsn.put(meta.symbolicName(), meta);
-                for (String pkg : meta.exportPackages()) {
-                    byPkg.put(pkg, meta);
+                boolean hasCompiledClasses = Files.isDirectory(localDir.resolve("target/classes"))
+                        || Files.isDirectory(localDir.resolve("bin"));
+                if (hasCompiledClasses || !byBsn.containsKey(meta.symbolicName())) {
+                    byBsn.put(meta.symbolicName(), meta);
+                    for (String pkg : meta.exportPackages()) {
+                        addPackageProvider(byPkg, pkg, meta);
+                    }
+                }
+                if (meta.fragment() && meta.fragmentHost() != null && !meta.fragmentHost().isBlank()) {
+                    addFragmentForHost(fragmentsByHost, meta.fragmentHost(), meta.symbolicName());
                 }
                 Path srcDir = localDir.resolve("src");
                 if (Files.isDirectory(srcDir)) {
@@ -261,13 +290,14 @@ public class IdeSyncService {
             });
         }
 
-        return new BundleIndex(byBsn, byPkg, sourceByBsn);
+        return new BundleIndex(byBsn, byPkg, fragmentsByHost, sourceByBsn);
     }
 
     private void indexDirectory(
             Path pluginsDir,
             Map<String, OsgiManifestReader.BundleMetadata> byBsn,
-            Map<String, OsgiManifestReader.BundleMetadata> byPkg,
+            Map<String, List<OsgiManifestReader.BundleMetadata>> byPkg,
+            Map<String, List<String>> fragmentsByHost,
             Map<String, Path> sourceByBsn
     ) throws IOException {
         for (OsgiManifestReader.BundleMetadata meta : overlayService.scanBundlesDirectory(pluginsDir)) {
@@ -279,8 +309,37 @@ public class IdeSyncService {
             }
             byBsn.putIfAbsent(meta.symbolicName(), meta);
             for (String pkg : meta.exportPackages()) {
-                byPkg.putIfAbsent(pkg, meta);
+                addPackageProvider(byPkg, pkg, meta);
             }
+            if (meta.fragment() && meta.fragmentHost() != null && !meta.fragmentHost().isBlank()) {
+                addFragmentForHost(fragmentsByHost, meta.fragmentHost(), meta.symbolicName());
+            }
+        }
+    }
+
+    private static void addPackageProvider(
+            Map<String, List<OsgiManifestReader.BundleMetadata>> byPkg,
+            String pkg,
+            OsgiManifestReader.BundleMetadata meta
+    ) {
+        List<OsgiManifestReader.BundleMetadata> providers = byPkg.computeIfAbsent(pkg, k -> new ArrayList<>());
+        for (int i = 0; i < providers.size(); i++) {
+            if (providers.get(i).symbolicName().equals(meta.symbolicName())) {
+                providers.set(i, meta);
+                return;
+            }
+        }
+        providers.add(meta);
+    }
+
+    private static void addFragmentForHost(
+            Map<String, List<String>> fragmentsByHost,
+            String hostBsn,
+            String fragmentBsn
+    ) {
+        List<String> list = fragmentsByHost.computeIfAbsent(hostBsn, k -> new ArrayList<>());
+        if (!list.contains(fragmentBsn)) {
+            list.add(fragmentBsn);
         }
     }
 
@@ -326,53 +385,84 @@ public class IdeSyncService {
         Map<Path, ResolvedLibEntry> resolved = new LinkedHashMap<>();
         Set<String> resolvedBsns = new LinkedHashSet<>();
 
-        // Always include org.eclipse.osgi when present (for core OSGi framework classes)
-        addBundleEntries("org.eclipse.osgi", index, resolved, resolvedBsns);
+        // Always include core OSGi framework & compile-only DS annotations (@Component, @Reference, etc.)
+        addBundleEntries("org.eclipse.osgi", self.symbolicName(), index, resolved, resolvedBsns);
+        addBundleEntries("org.osgi.service.component.annotations", self.symbolicName(), index, resolved, resolvedBsns);
 
-        // 1. Direct Require-Bundle
-        for (String reqBsn : self.requireBundles()) {
-            if (reqBsn.equals(self.symbolicName())) {
+        // 0. If this bundle is an OSGi fragment, inherit its Fragment-Host and host dependencies
+        if (self.fragment() && self.fragmentHost() != null && !self.fragmentHost().isBlank()) {
+            String hostBsn = self.fragmentHost();
+            if (!addBundleEntries(hostBsn, self.symbolicName(), index, resolved, resolvedBsns)) {
+                unresolved.add(self.symbolicName() + " -> Fragment-Host: " + hostBsn);
+            } else {
+                OsgiManifestReader.BundleMetadata hostMeta = index.byBsn().get(hostBsn);
+                if (hostMeta != null) {
+                    resolveManifestDeps(hostMeta, self.symbolicName(), index, resolved, resolvedBsns, null);
+                }
+            }
+        }
+
+        resolveManifestDeps(self, self.symbolicName(), index, resolved, resolvedBsns, unresolved);
+        return new ArrayList<>(resolved.values());
+    }
+
+    private void resolveManifestDeps(
+            OsgiManifestReader.BundleMetadata source,
+            String selfBsn,
+            BundleIndex index,
+            Map<Path, ResolvedLibEntry> resolved,
+            Set<String> resolvedBsns,
+            Set<String> unresolved
+    ) {
+        // 1. Direct Require-Bundle (+ 1-hop transitive Require-Bundle)
+        for (String reqBsn : source.requireBundles()) {
+            if (reqBsn.equals(selfBsn)) {
                 continue;
             }
-            if (!addBundleEntries(reqBsn, index, resolved, resolvedBsns)) {
-                unresolved.add(self.symbolicName() + " -> Require-Bundle: " + reqBsn);
+            if (!addBundleEntries(reqBsn, selfBsn, index, resolved, resolvedBsns)) {
+                if (unresolved != null) {
+                    unresolved.add(selfBsn + " -> Require-Bundle: " + reqBsn);
+                }
             } else {
-                // 1-hop transitive Require-Bundle (e.g. org.adempiere.base re-exports / pulls common deps)
                 OsgiManifestReader.BundleMetadata reqMeta = index.byBsn().get(reqBsn);
                 if (reqMeta != null) {
                     for (String transitive : reqMeta.requireBundles()) {
-                        if (!transitive.equals(self.symbolicName())) {
-                            addBundleEntries(transitive, index, resolved, resolvedBsns);
+                        if (!transitive.equals(selfBsn)) {
+                            addBundleEntries(transitive, selfBsn, index, resolved, resolvedBsns);
                         }
                     }
                 }
             }
         }
 
-        // 2. Direct Import-Package
-        for (String pkg : self.importPackages()) {
+        // 2. Direct Import-Package (include ALL providers for split packages such as org.eclipse.core.runtime)
+        for (String pkg : source.importPackages()) {
             if (pkg.startsWith("java.")) {
                 continue;
             }
-            OsgiManifestReader.BundleMetadata provider = index.byExportedPackage().get(pkg);
-            if (provider != null) {
-                if (!provider.symbolicName().equals(self.symbolicName())) {
-                    addBundleEntries(provider.symbolicName(), index, resolved, resolvedBsns);
+            List<OsgiManifestReader.BundleMetadata> providers = index.byExportedPackage().get(pkg);
+            if (providers != null && !providers.isEmpty()) {
+                for (OsgiManifestReader.BundleMetadata provider : providers) {
+                    if (!provider.symbolicName().equals(selfBsn)) {
+                        addBundleEntries(provider.symbolicName(), selfBsn, index, resolved, resolvedBsns);
+                    }
                 }
-            } else if (!pkg.startsWith("javax.xml") && !pkg.startsWith("org.w3c.") && !pkg.startsWith("org.xml.")) {
-                unresolved.add(self.symbolicName() + " -> Import-Package: " + pkg);
+            } else if (unresolved != null && !isJdkStandardPackage(pkg)) {
+                unresolved.add(selfBsn + " -> Import-Package: " + pkg);
             }
         }
-
-        return new ArrayList<>(resolved.values());
     }
 
     private boolean addBundleEntries(
             String bsn,
+            String selfBsn,
             BundleIndex index,
             Map<Path, ResolvedLibEntry> resolved,
             Set<String> resolvedBsns
     ) {
+        if (bsn == null || bsn.equals(selfBsn)) {
+            return false;
+        }
         OsgiManifestReader.BundleMetadata meta = index.byBsn().get(bsn);
         if (meta == null) {
             return false;
@@ -383,7 +473,7 @@ public class IdeSyncService {
         // If this bundle is an OSGi fragment (e.g. a capability fragment exporting packages on behalf of its host),
         // also pull in its Fragment-Host so JDT LS gets the actual .class files.
         if (meta.fragment() && meta.fragmentHost() != null && !meta.fragmentHost().isBlank()) {
-            addBundleEntries(meta.fragmentHost(), index, resolved, resolvedBsns);
+            addBundleEntries(meta.fragmentHost(), selfBsn, index, resolved, resolvedBsns);
         }
         Path sourcePath = index.sourceByBsn().get(bsn);
         if (!meta.directory()) {
@@ -409,17 +499,30 @@ public class IdeSyncService {
                 }
             }
         }
+        // Also include non-test fragments attached to this host bundle (e.g. org.idempiere.zk.datatable on org.adempiere.ui.zk)
+        List<String> attachedFragments = index.fragmentsByHost().get(bsn);
+        if (attachedFragments != null) {
+            for (String fragBsn : attachedFragments) {
+                if (!fragBsn.equals(selfBsn) && !fragBsn.endsWith(".test") && !fragBsn.endsWith(".tests")) {
+                    addBundleEntries(fragBsn, selfBsn, index, resolved, resolvedBsns);
+                }
+            }
+        }
         return true;
     }
 
     private String generateClasspathXml(Path bundleDir, Path existingClasspath, List<ResolvedLibEntry> libs) {
         List<String> preservedLines = new ArrayList<>();
+        Set<Path> emittedLibPaths = new LinkedHashSet<>();
         boolean hasOutput = false;
         boolean hasJre = false;
         boolean hasSrc = false;
 
         if (Files.isRegularFile(existingClasspath)) {
             try {
+                String rawText = Files.readString(existingClasspath, StandardCharsets.UTF_8);
+                boolean previouslyGenerated = rawText.contains(GENERATED_MARKER);
+
                 DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
                 dbf.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
                 DocumentBuilder db = dbf.newDocumentBuilder();
@@ -436,7 +539,23 @@ public class IdeSyncService {
                         continue; // Avoid m2e errors in standalone JDT LS
                     }
                     if ("con".equals(kind) && path.startsWith("org.eclipse.jdt.launching.JRE_CONTAINER")) {
+                        // Normalize bare JRE_CONTAINER to JavaSE-17 so JDT LS does not compile with bundled JDK 25
+                        if ("org.eclipse.jdt.launching.JRE_CONTAINER".equals(path)) {
+                            continue;
+                        }
                         hasJre = true;
+                    }
+                    if ("lib".equals(kind)) {
+                        Path libPath = Path.of(path);
+                        // Skip previously generated absolute libs so repeated syncs without backups never duplicate
+                        if (previouslyGenerated && libPath.isAbsolute()) {
+                            continue;
+                        }
+                        Path normalizedLib = (libPath.isAbsolute() ? libPath : bundleDir.resolve(libPath))
+                                .toAbsolutePath().normalize();
+                        if (!emittedLibPaths.add(normalizedLib)) {
+                            continue;
+                        }
                     }
                     if ("src".equals(kind)) {
                         hasSrc = true;
@@ -468,14 +587,18 @@ public class IdeSyncService {
             }
         }
 
-        // Resolved OSGi dependencies
+        // Resolved OSGi dependencies (deduplicated)
         for (ResolvedLibEntry lib : libs) {
+            Path absLib = lib.binaryPath().toAbsolutePath().normalize();
+            if (!emittedLibPaths.add(absLib)) {
+                continue;
+            }
             xml.append("\t<classpathentry kind=\"lib\" path=\"")
-                    .append(escapeXml(lib.binaryPath().toAbsolutePath().toString()))
+                    .append(escapeXml(absLib.toString()))
                     .append('"');
             if (lib.sourcePath() != null) {
                 xml.append(" sourcepath=\"")
-                        .append(escapeXml(lib.sourcePath().toAbsolutePath().toString()))
+                        .append(escapeXml(lib.sourcePath().toAbsolutePath().normalize().toString()))
                         .append('"');
             }
             xml.append("/>\n");
@@ -505,9 +628,33 @@ public class IdeSyncService {
         return sb.toString();
     }
 
+    private String readProjectName(Path projectFile, String fallbackName) {
+        if (Files.isRegularFile(projectFile)) {
+            try {
+                DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
+                dbf.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+                DocumentBuilder db = dbf.newDocumentBuilder();
+                Document doc = db.parse(projectFile.toFile());
+                NodeList children = doc.getDocumentElement().getChildNodes();
+                for (int i = 0; i < children.getLength(); i++) {
+                    if ("name".equals(children.item(i).getNodeName())) {
+                        String text = children.item(i).getTextContent();
+                        if (text != null && !text.isBlank()) {
+                            return text.trim();
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+                // Fall back to BSN
+            }
+        }
+        return fallbackName;
+    }
+
     private String generateMinimalProjectXml(String projectName) {
         return """
                 <?xml version="1.0" encoding="UTF-8"?>
+                %s
                 <projectDescription>
                 \t<name>%s</name>
                 \t<comment></comment>
@@ -522,7 +669,19 @@ public class IdeSyncService {
                 \t\t<nature>org.eclipse.jdt.core.javanature</nature>
                 \t</natures>
                 </projectDescription>
-                """.formatted(escapeXml(projectName));
+                """.formatted(GENERATED_MARKER, escapeXml(projectName));
+    }
+
+    private Map<String, Object> buildStepFilters() {
+        Map<String, Object> stepFilters = new LinkedHashMap<>();
+        stepFilters.put("classNameFilters", List.of(
+                "java.*", "javax.*", "sun.*", "com.sun.*", "jdk.*",
+                "org.eclipse.osgi.*", "org.eclipse.jetty.*", "org.zkoss.*"
+        ));
+        stepFilters.put("skipSynthetics", true);
+        stepFilters.put("skipStaticInitializers", true);
+        stepFilters.put("skipConstructors", false);
+        return stepFilters;
     }
 
     private String buildVscodeLaunchJson(ObjectMapper mapper, int jdwpPort) throws IOException {
@@ -536,6 +695,7 @@ public class IdeSyncService {
         attachServer.put("request", "attach");
         attachServer.put("hostName", "localhost");
         attachServer.put("port", jdwpPort);
+        attachServer.put("stepFilters", buildStepFilters());
         configs.add(attachServer);
 
         Map<String, Object> attachTests = new LinkedHashMap<>();
@@ -544,6 +704,7 @@ public class IdeSyncService {
         attachTests.put("request", "attach");
         attachTests.put("hostName", "localhost");
         attachTests.put("port", 5006);
+        attachTests.put("stepFilters", buildStepFilters());
         configs.add(attachTests);
 
         root.put("configurations", configs);
@@ -574,7 +735,8 @@ public class IdeSyncService {
     private String buildCodeWorkspaceJson(
             ObjectMapper mapper,
             Path baseDir,
-            List<Path> localBundleDirs,
+            List<Path> localPluginDirs,
+            boolean hasCoreSourceModules,
             DevConfigService.ResolvedRuntime runtime,
             int jdwpPort
     ) throws IOException {
@@ -582,7 +744,7 @@ public class IdeSyncService {
         List<Map<String, String>> folders = new ArrayList<>();
         Set<Path> added = new LinkedHashSet<>();
 
-        for (Path dir : localBundleDirs) {
+        for (Path dir : localPluginDirs) {
             Path norm = dir.toAbsolutePath().normalize();
             if (added.add(norm)) {
                 Map<String, String> f = new LinkedHashMap<>();
@@ -592,21 +754,20 @@ public class IdeSyncService {
             }
         }
 
-        // Include core org.adempiere.base as reference if not already added
-        Path baseModule = runtime.idempiereRoot().resolve("org.adempiere.base").toAbsolutePath().normalize();
-        if (Files.isDirectory(baseModule) && added.add(baseModule)) {
-            Map<String, String> f = new LinkedHashMap<>();
-            f.put("name", "org.adempiere.base (core)");
-            f.put("path", relativizeOrAbsolute(baseDir, baseModule));
-            folders.add(f);
+        // Include iDempiere core checkout root so JDT LS imports all synced core projects cleanly
+        if (hasCoreSourceModules && runtime.idempiereRoot() != null) {
+            Path coreRoot = runtime.idempiereRoot().toAbsolutePath().normalize();
+            if (Files.isDirectory(coreRoot) && added.add(coreRoot)) {
+                Map<String, String> f = new LinkedHashMap<>();
+                f.put("name", coreRoot.getFileName().toString() + " (core)");
+                f.put("path", relativizeOrAbsolute(baseDir, coreRoot));
+                folders.add(f);
+            }
         }
 
         root.put("folders", folders);
 
-        Map<String, Object> settings = new LinkedHashMap<>();
-        settings.put("java.configuration.updateBuildConfiguration", "disabled");
-        settings.put("java.import.maven.enabled", false);
-        settings.put("java.debug.settings.hotCodeReplace", "auto");
+        Map<String, Object> settings = buildVscodeSettingsMap();
         root.put("settings", settings);
 
         Map<String, Object> launch = new LinkedHashMap<>();
@@ -617,10 +778,68 @@ public class IdeSyncService {
         attachServer.put("request", "attach");
         attachServer.put("hostName", "localhost");
         attachServer.put("port", jdwpPort);
+        attachServer.put("stepFilters", buildStepFilters());
         launch.put("configurations", List.of(attachServer));
         root.put("launch", launch);
 
         return mapper.writeValueAsString(root) + "\n";
+    }
+
+    private Map<String, Object> buildVscodeSettingsMap() {
+        Map<String, Object> settings = new LinkedHashMap<>();
+        settings.put("java.configuration.updateBuildConfiguration", "disabled");
+        settings.put("java.import.maven.enabled", false);
+        settings.put("java.import.gradle.enabled", false);
+        settings.put("java.compile.nullAnalysis.mode", "disabled");
+        String javaHome = detectLocalJavaHome();
+        if (javaHome != null) {
+            Map<String, Object> rt17 = new LinkedHashMap<>();
+            rt17.put("name", "JavaSE-17");
+            rt17.put("path", javaHome);
+            rt17.put("default", true);
+            settings.put("java.configuration.runtimes", List.of(rt17));
+        }
+        settings.put("java.debug.settings.hotCodeReplace", "auto");
+        settings.put("java.debug.settings.showLogicalStructure", true);
+        settings.put("java.debug.settings.showToString", true);
+        settings.put("java.debug.settings.showStaticVariables", true);
+        return settings;
+    }
+
+    private static String detectLocalJavaHome() {
+        String envHome = System.getenv("JAVA_HOME");
+        if (envHome != null && !envHome.isBlank() && Files.isDirectory(Path.of(envHome))) {
+            return envHome;
+        }
+        String propHome = System.getProperty("java.home");
+        if (propHome != null && !propHome.isBlank() && Files.isDirectory(Path.of(propHome))) {
+            return propHome;
+        }
+        return null;
+    }
+
+    private String buildVscodeSettingsJson(ObjectMapper mapper) throws IOException {
+        return mapper.writeValueAsString(buildVscodeSettingsMap()) + "\n";
+    }
+
+    private static boolean isJdkStandardPackage(String pkg) {
+        return pkg.startsWith("java.")
+                || pkg.startsWith("javax.crypto")
+                || pkg.startsWith("javax.imageio")
+                || pkg.startsWith("javax.management")
+                || pkg.startsWith("javax.naming")
+                || pkg.startsWith("javax.net")
+                || pkg.startsWith("javax.print")
+                || pkg.startsWith("javax.script")
+                || pkg.startsWith("javax.security")
+                || pkg.startsWith("javax.sound")
+                || pkg.startsWith("javax.sql")
+                || pkg.startsWith("javax.swing")
+                || pkg.startsWith("javax.tools")
+                || pkg.startsWith("javax.xml")
+                || pkg.startsWith("org.ietf.jgss")
+                || pkg.startsWith("org.w3c.")
+                || pkg.startsWith("org.xml.");
     }
 
     private static String relativizeOrAbsolute(Path baseDir, Path target) {

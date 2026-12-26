@@ -15,7 +15,6 @@ public class DevConfig {
     private Path configFile;
     private Path configDir;
     private RuntimeConfig runtime = new RuntimeConfig();
-    private List<String> coreOverrides = new ArrayList<>();
     private List<PluginEntry> plugins = new ArrayList<>();
     private Map<String, String> env = new LinkedHashMap<>();
 
@@ -42,14 +41,6 @@ public class DevConfig {
 
     public void setRuntime(RuntimeConfig runtime) {
         this.runtime = runtime != null ? runtime : new RuntimeConfig();
-    }
-
-    public List<String> getCoreOverrides() {
-        return coreOverrides;
-    }
-
-    public void setCoreOverrides(List<String> coreOverrides) {
-        this.coreOverrides = coreOverrides != null ? coreOverrides : new ArrayList<>();
     }
 
     public List<PluginEntry> getPlugins() {

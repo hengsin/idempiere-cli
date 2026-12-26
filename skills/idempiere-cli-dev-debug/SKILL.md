@@ -45,10 +45,6 @@ runtime:
     suspend: false
   osgiConsolePort: 12612
 
-# Optional: mount modified core bundles live over the built product
-# coreOverrides:
-#   - auto
-
 plugins:
   # Prebuilt p2 repository artifact (attaches sibling *-sources.jar during ide sync)
   - id: com.trekglobal.idempiere.rest.api
@@ -86,7 +82,7 @@ idempiere-cli dev --debug --dry-run
 # Launch Equinox with JDWP on port 5005, stretched Jetty idle timeouts, and post-boot OSGi diag
 idempiere-cli dev --debug
 
-# Watch local source plugins and coreOverrides for live auto-compile + OSGi reload
+# Watch local core modules and source plugins for live auto-compile + OSGi reload
 idempiere-cli dev --debug --watch
 
 # Compile local source plugins before booting, suspend for early Activator breakpoints

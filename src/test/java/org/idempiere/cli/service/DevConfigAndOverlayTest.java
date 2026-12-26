@@ -65,9 +65,10 @@ class DevConfigAndOverlayTest {
                 osgi.checkConfiguration=true
                 """, StandardCharsets.UTF_8);
 
-        // Local core module override (org.adempiere.base)
+        // Local core module (org.adempiere.base)
         Path baseSrcModule = idempiereRoot.resolve("org.adempiere.base");
         Files.createDirectories(baseSrcModule.resolve("META-INF"));
+        Files.createDirectories(baseSrcModule.resolve("src"));
         Files.createDirectories(baseSrcModule.resolve("target/classes"));
         Files.writeString(baseSrcModule.resolve("META-INF/MANIFEST.MF"), """
                 Manifest-Version: 1.0
@@ -101,7 +102,7 @@ class DevConfigAndOverlayTest {
                 Require-Bundle: org.adempiere.base
                 """, StandardCharsets.UTF_8);
 
-        // 4. Write idempiere.dev.yaml
+        // 4. Write idempiere.dev.yaml (no coreOverrides needed: local core modules auto-mount from source)
         Path devYaml = tempDir.resolve("idempiere.dev.yaml");
         Files.writeString(devYaml, """
                 runtime:
@@ -110,8 +111,6 @@ class DevConfigAndOverlayTest {
                     port: 5005
                     suspend: false
                   osgiConsolePort: 12612
-                coreOverrides:
-                  - org.adempiere.base
                 plugins:
                   - id: com.trekglobal.idempiere.rest.api
                     source: p2:file://./idempiere-rest/p2/repository
@@ -145,7 +144,8 @@ class DevConfigAndOverlayTest {
         assertTrue(biText.contains("org.example.extra.lib,2.1.0,"), "Net-new transitive p2 bundle should be added");
         assertFalse(biText.contains("org.example.extra.lib.source"), "Source bundles must be excluded from bundles.info");
         assertTrue(biText.contains("org.adempiere.base,14.0.0.qualifier,"
-                + EquinoxOverlayService.toEquinoxFileUri(baseSrcModule, true)), "Core override should replace JAR with local dir");
+                + EquinoxOverlayService.toEquinoxFileUri(baseSrcModule, true)), "Local core module should auto-mount from source");
+        assertEquals(1, overlay.mountedCoreBundleCount());
         assertTrue(biText.contains("org.idempiere.mcp.server,1.0.0.qualifier,"
                 + EquinoxOverlayService.toEquinoxFileUri(mcpPlugin, true) + ",5,true"));
 
@@ -221,14 +221,13 @@ class DevConfigAndOverlayTest {
                 "org.idempiere.mcp.server".equals(p.id()) && "./idempiere-mcp/org.idempiere.mcp.server".equals(p.path())));
         assertFalse(discovery.plugins().stream().anyMatch(p -> "org.example.unrelated".equals(p.id())));
 
-        String yaml = devConfigService.renderDevYaml(tempDir, discovery, List.of("auto"), 5005, 12612);
+        String yaml = devConfigService.renderDevYaml(tempDir, discovery, 5005, 12612);
         Path generated = tempDir.resolve("idempiere.dev.yaml");
         Files.writeString(generated, yaml, StandardCharsets.UTF_8);
 
         // Verify the rendered YAML parses cleanly back through DevConfigService.load()
         DevConfig reloaded = devConfigService.load(generated);
         assertEquals("./idempiere", reloaded.getRuntime().getIdempiere());
-        assertEquals(List.of("auto"), reloaded.getCoreOverrides());
         assertEquals(2, reloaded.getPlugins().size());
     }
 }

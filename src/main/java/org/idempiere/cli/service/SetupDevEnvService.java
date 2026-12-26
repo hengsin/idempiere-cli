@@ -516,7 +516,7 @@ public class SetupDevEnvService {
                         workspaceRoot, sourceDir, java.util.List.of(), java.util.List.of(),
                         scanTargets, false, java.util.List.of());
                 String yaml = devConfigService.renderDevYaml(
-                        workspaceRoot, discovery, java.util.List.of(), 5005, 12612);
+                        workspaceRoot, discovery, 5005, 12612);
                 Files.writeString(devYaml, yaml, StandardCharsets.UTF_8);
                 System.out.println("  Created " + devYaml);
             } else {

@@ -68,11 +68,6 @@ runtime:
   osgiConsolePort: 12612
   debugTimeoutMs: 3600000
 
-# Optional: mount modified core bundles live over the built product JARs
-# coreOverrides:
-#   - auto
-#   - org.adempiere.base
-
 plugins:
   # Prebuilt p2 repository artifact (zero JAR copying, attaches sibling *-sources.jar on ide sync)
   - id: com.trekglobal.idempiere.rest.api
@@ -99,7 +94,7 @@ idempiere-cli ide sync
 ```
 
 This generates:
-- Updated `.classpath` for each `path:` plugin and `coreOverrides` module (original `.classpath` files are backed up once in `.idp/backups/`)
+- Updated `.classpath` for all local core modules under `idempiere/` and each `path:` plugin (original `.classpath` files are backed up once in `.idp/backups/`)
 - `.vscode/launch.json` (JDWP attach on port `5005` and test attach on port `5006`)
 - `.zed/debug.json`
 - `idempiere-dev.code-workspace` (multi-root workspace with Hot Code Replace enabled)
@@ -131,7 +126,7 @@ idempiere-cli dev --build --debug --suspend
 idempiere-cli dev --debug --clean
 ```
 
-Once Equinox starts, `dev` connects to the Equinox Gogo console (`localhost:12612`), verifies all declared plugins and `coreOverrides`, and automatically runs `diag <id>` on any bundle stuck in `INSTALLED`.
+Once Equinox starts, `dev` mounts all local core source modules and plugins via `dev.properties`, connects to the Equinox Gogo console (`localhost:12612`), verifies declared plugins, and automatically runs `diag <id>` on any bundle stuck in `INSTALLED`.
 
 ## 4. Edit, Compile, Reload, and OSGi Console
 

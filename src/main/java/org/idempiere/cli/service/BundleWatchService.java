@@ -26,7 +26,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Watches local source plugins and {@code coreOverrides} for edits to {@code src/},
+ * Watches local core source modules and local source plugins for edits to {@code src/},
  * {@code META-INF/}, and {@code OSGI-INF/}, debounces bursts (such as multi-file AI agent edits),
  * triggers targeted headless compilation, and reloads the affected bundle via the OSGi console.
  */
@@ -108,7 +108,7 @@ public class BundleWatchService {
 
     public List<WatchedBundle> collectWatchedBundles(DevConfig config, DevConfigService.ResolvedRuntime runtime) {
         List<WatchedBundle> result = new ArrayList<>();
-        for (Path coreDir : devConfigService.resolveCoreOverridePaths(config, runtime.idempiereRoot())) {
+        for (Path coreDir : devConfigService.discoverCoreRuntimeModules(runtime)) {
             manifestReader.read(coreDir).ifPresent(meta ->
                     result.add(new WatchedBundle(meta.symbolicName(), coreDir, true)));
         }

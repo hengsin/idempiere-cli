@@ -61,6 +61,7 @@ public class EquinoxOverlayService {
             Path devPropertiesPath,
             Path workspaceDir,
             int totalBundles,
+            int mountedCoreBundleCount,
             List<String> mountedSourceBundles,
             List<String> addedP2Bundles,
             List<String> warnings
@@ -164,20 +165,22 @@ public class EquinoxOverlayService {
             }
         }
 
-        // 3. Merge coreOverrides (live source core modules overriding base product JARs)
+        // 3. Auto-mount local core source modules over base product JARs (Eclipse PDE parity)
         Map<String, String> devProperties = new LinkedHashMap<>();
-        List<Path> coreOverridePaths = devConfigService.resolveCoreOverridePaths(config, runtime.idempiereRoot());
-        for (Path coreModuleDir : coreOverridePaths) {
+        int mountedCoreBundleCount = 0;
+        List<Path> coreRuntimeModules = devConfigService.discoverCoreRuntimeModules(runtime);
+        for (Path coreModuleDir : coreRuntimeModules) {
             Optional<OsgiManifestReader.BundleMetadata> metaOpt = manifestReader.read(coreModuleDir);
             if (metaOpt.isEmpty()) {
-                warnings.add("Skipping coreOverride without valid META-INF/MANIFEST.MF: " + coreModuleDir);
                 continue;
             }
             OsgiManifestReader.BundleMetadata meta = metaOpt.get();
             List<BundleInfoEntry> existing = entriesByBsn.get(meta.symbolicName());
-            int startLevel = (existing != null && !existing.isEmpty()) ? existing.get(0).startLevel() : 4;
-            boolean autoStart = !meta.fragment()
-                    && (existing != null && !existing.isEmpty() && existing.get(0).autoStart());
+            if (existing == null || existing.isEmpty()) {
+                continue;
+            }
+            int startLevel = existing.get(0).startLevel();
+            boolean autoStart = !meta.fragment() && existing.get(0).autoStart();
 
             BundleInfoEntry overrideEntry = new BundleInfoEntry(
                     meta.symbolicName(),
@@ -189,7 +192,7 @@ public class EquinoxOverlayService {
             entriesByBsn.put(meta.symbolicName(), new ArrayList<>(List.of(overrideEntry)));
             String devEntry = resolveDevClassPathEntry(coreModuleDir, null, meta, warnings);
             devProperties.put(meta.symbolicName(), devEntry);
-            mountedSourceBundles.add(meta.symbolicName() + " -> " + coreModuleDir);
+            mountedCoreBundleCount++;
         }
 
         // 4. Merge declared local path: plugins
@@ -255,6 +258,7 @@ public class EquinoxOverlayService {
                 devPropertiesOut,
                 workspaceDir,
                 totalCount,
+                mountedCoreBundleCount,
                 mountedSourceBundles,
                 addedP2Bundles,
                 warnings

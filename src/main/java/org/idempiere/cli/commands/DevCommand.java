@@ -61,7 +61,7 @@ public class DevCommand implements Callable<Integer> {
     @Option(names = {"--debug-port"}, description = "Override JDWP debug port (default from config or 5005)")
     Integer debugPort;
 
-    @Option(names = {"--build"}, description = "Compile local path: plugins and coreOverrides before booting")
+    @Option(names = {"--build"}, description = "Compile modified core modules and local path: plugins before booting")
     boolean build;
 
     @Option(names = {"--clean"}, description = "Pass -clean to Equinox to reset OSGi cached state")
@@ -73,7 +73,7 @@ public class DevCommand implements Callable<Integer> {
     @Option(names = {"--no-diag"}, description = "Skip automated post-boot OSGi diag check")
     boolean noDiag;
 
-    @Option(names = {"--watch"}, description = "Watch local source plugins and coreOverrides, auto-compiling and reloading on edits")
+    @Option(names = {"--watch"}, description = "Watch local core modules and source plugins, auto-compiling and reloading on edits")
     boolean watch;
 
     @Inject
@@ -107,12 +107,12 @@ public class DevCommand implements Callable<Integer> {
             DevConfig config = devConfigService.load(found.get());
             DevConfigService.ResolvedRuntime runtime = devConfigService.resolveRuntime(config);
 
-            // Optional pre-boot compilation
+            // Optional pre-boot compilation (dirty core modules + local path: plugins)
             if (build) {
-                List<Path> coreOverrides = devConfigService.resolveCoreOverridePaths(config, runtime.idempiereRoot());
-                if (!coreOverrides.isEmpty()) {
-                    if (!bundleBuildService.buildCoreModules(runtime.idempiereRoot(), coreOverrides)) {
-                        System.err.println("Error: Failed to compile coreOverrides.");
+                List<Path> dirtyCore = devConfigService.detectDirtyCoreBundles(runtime.idempiereRoot());
+                if (!dirtyCore.isEmpty()) {
+                    if (!bundleBuildService.buildCoreModules(runtime.idempiereRoot(), dirtyCore)) {
+                        System.err.println("Error: Failed to compile modified core module(s).");
                         return ExitCodes.IO_ERROR;
                     }
                 }
@@ -197,7 +197,7 @@ public class DevCommand implements Callable<Integer> {
 
     private Set<String> collectExpectedBsns(DevConfig config, DevConfigService.ResolvedRuntime runtime) {
         Set<String> bsns = new LinkedHashSet<>();
-        for (Path coreDir : devConfigService.resolveCoreOverridePaths(config, runtime.idempiereRoot())) {
+        for (Path coreDir : devConfigService.detectDirtyCoreBundles(runtime.idempiereRoot())) {
             manifestReader.read(coreDir).ifPresent(m -> bsns.add(m.symbolicName()));
         }
         for (DevConfig.PluginEntry p : config.getPlugins()) {
@@ -273,7 +273,10 @@ public class DevCommand implements Callable<Integer> {
         System.out.println("  Product:      " + runtime.productDir());
         System.out.println("  WorkDir:      " + runtime.workDir());
         System.out.println("  Overlay:      " + overlay.overlayDir());
-        System.out.println("  Bundles:      " + overlay.totalBundles());
+        System.out.println("  Bundles:      " + overlay.totalBundles()
+                + (overlay.mountedCoreBundleCount() > 0
+                        ? " (" + overlay.mountedCoreBundleCount() + " core modules mounted from source)"
+                        : ""));
         System.out.println("  OSGi Console: " + config.getRuntime().getOsgiConsoleHost()
                 + ":" + config.getRuntime().getOsgiConsolePort());
         if (debug) {
@@ -325,10 +328,6 @@ public class DevCommand implements Callable<Integer> {
 
         @Option(names = {"--p2"}, description = "Add prebuilt p2 repository directory (repeatable)")
         List<Path> p2Repos = new ArrayList<>();
-
-        @Option(names = {"--core-overrides"}, split = ",",
-                description = "Comma-separated core overrides to enable (e.g. auto or org.adempiere.base)")
-        List<String> coreOverrides = new ArrayList<>();
 
         @Option(names = {"--debug-port"}, description = "JDWP debug port (default: 5005)", defaultValue = "5005")
         int debugPort;
@@ -397,7 +396,7 @@ public class DevCommand implements Callable<Integer> {
                             + ". Writing placeholder './idempiere' (edit runtime.idempiere or pass --idempiere).");
                 }
 
-                String yaml = devConfigService.renderDevYaml(targetDir, discovery, coreOverrides, debugPort, osgiPort);
+                String yaml = devConfigService.renderDevYaml(targetDir, discovery, debugPort, osgiPort);
                 Files.writeString(outFile, yaml, StandardCharsets.UTF_8);
 
                 System.out.println("Created: " + outFile);
@@ -816,7 +815,7 @@ public class DevCommand implements Callable<Integer> {
                     }
                     DevConfigService.DiscoveryResult discovery = devConfigService.discoverWorkspace(
                             wsDir, coreDir, List.of(), List.of(), targets, false, List.of());
-                    String yaml = devConfigService.renderDevYaml(wsDir, discovery, List.of(), 5005, 12612);
+                    String yaml = devConfigService.renderDevYaml(wsDir, discovery, 5005, 12612);
                     Path outFile = wsDir.resolve(DevConfigService.DEFAULT_CONFIG_FILE);
                     Files.writeString(outFile, yaml, StandardCharsets.UTF_8);
                     System.out.println("Created: " + outFile);
@@ -950,7 +949,7 @@ public class DevCommand implements Callable<Integer> {
                     initTargets.addAll(pluginRepos);
                     DevConfigService.DiscoveryResult discovery = devConfigService.discoverWorkspace(
                             wsDir, resolvedCore, List.of(), List.of(), initTargets, false, List.of());
-                    String yaml = devConfigService.renderDevYaml(wsDir, discovery, List.of(), 5005, 12612);
+                    String yaml = devConfigService.renderDevYaml(wsDir, discovery, 5005, 12612);
                     Path outFile = wsDir.resolve(DevConfigService.DEFAULT_CONFIG_FILE);
                     Files.writeString(outFile, yaml, StandardCharsets.UTF_8);
                     System.out.println("Created: " + outFile);

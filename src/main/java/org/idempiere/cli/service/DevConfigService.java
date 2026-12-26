@@ -8,6 +8,7 @@ import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -148,21 +149,6 @@ public class DevConfigService {
             }
         }
 
-        // coreOverrides
-        Object coreOverridesObj = rootMap.get("coreOverrides");
-        if (coreOverridesObj instanceof List<?> list) {
-            List<String> overrides = new ArrayList<>();
-            for (Object item : list) {
-                String s = asString(item);
-                if (s != null && !s.isBlank()) {
-                    overrides.add(s);
-                }
-            }
-            config.setCoreOverrides(overrides);
-        } else if (coreOverridesObj instanceof String s && !s.isBlank()) {
-            config.setCoreOverrides(List.of(s.trim()));
-        }
-
         // plugins
         Object pluginsObj = rootMap.get("plugins");
         if (pluginsObj instanceof List<?> list) {
@@ -268,25 +254,83 @@ public class DevConfigService {
     }
 
     /**
-     * Resolves declared {@code coreOverrides} (supporting {@code auto} to detect git-modified bundle modules).
+     * Discovers all local core OSGi Java bundle modules under {@code idempiereRoot}
+     * (immediate subdirectories with {@code META-INF/MANIFEST.MF} and a {@code src/} directory or {@code .classpath}).
+     * Returns an empty list for prebuilt binary server installations without core source modules.
      */
-    public List<Path> resolveCoreOverridePaths(DevConfig config, Path idempiereRoot) {
-        Set<Path> result = new LinkedHashSet<>();
-        for (String override : config.getCoreOverrides()) {
-            if ("auto".equalsIgnoreCase(override.trim())) {
-                result.addAll(detectDirtyCoreBundles(idempiereRoot));
-            } else {
-                Path candidate = idempiereRoot.resolve(override.trim()).normalize();
-                if (Files.isRegularFile(candidate.resolve("META-INF/MANIFEST.MF"))) {
-                    result.add(candidate);
+    public List<Path> discoverCoreSourceModules(Path idempiereRoot) {
+        if (idempiereRoot == null || !Files.isDirectory(idempiereRoot)) {
+            return List.of();
+        }
+        List<Path> modules = new ArrayList<>();
+        try (Stream<Path> children = Files.list(idempiereRoot)) {
+            for (Path child : children.filter(Files::isDirectory).sorted().toList()) {
+                if (!Files.isRegularFile(child.resolve("META-INF/MANIFEST.MF"))) {
+                    continue;
+                }
+                if (Files.isDirectory(child.resolve("src")) || Files.isRegularFile(child.resolve(".classpath"))) {
+                    modules.add(child.toAbsolutePath().normalize());
                 }
             }
+        } catch (IOException ignored) {
+            // Best effort
         }
-        return new ArrayList<>(result);
+        return modules;
     }
 
     /**
-     * Uses {@code git status --porcelain} in {@code idempiereRoot} to locate modified core OSGi bundle modules.
+     * Discovers local core OSGi modules under {@code runtime.idempiereRoot()} that belong to the
+     * server runtime (present in {@code bundles.info}) and have compiled classes ({@code target/classes} or {@code bin}).
+     */
+    public List<Path> discoverCoreRuntimeModules(ResolvedRuntime runtime) {
+        if (runtime == null || runtime.idempiereRoot() == null) {
+            return List.of();
+        }
+        Set<String> serverBsns = readBundleSymbolicNamesFromBundlesInfo(runtime.bundlesInfo());
+        if (serverBsns.isEmpty()) {
+            return List.of();
+        }
+        List<Path> result = new ArrayList<>();
+        for (Path moduleDir : discoverCoreSourceModules(runtime.idempiereRoot())) {
+            boolean hasClasses = Files.isDirectory(moduleDir.resolve("target/classes"))
+                    || Files.isDirectory(moduleDir.resolve("bin"));
+            if (!hasClasses) {
+                continue;
+            }
+            manifestReader.read(moduleDir).ifPresent(meta -> {
+                if (serverBsns.contains(meta.symbolicName())) {
+                    result.add(moduleDir);
+                }
+            });
+        }
+        return result;
+    }
+
+    private Set<String> readBundleSymbolicNamesFromBundlesInfo(Path bundlesInfo) {
+        Set<String> bsns = new LinkedHashSet<>();
+        if (bundlesInfo == null || !Files.isRegularFile(bundlesInfo)) {
+            return bsns;
+        }
+        try {
+            for (String line : Files.readAllLines(bundlesInfo, StandardCharsets.UTF_8)) {
+                String trimmed = line.trim();
+                if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                    continue;
+                }
+                int comma = trimmed.indexOf(',');
+                if (comma > 0) {
+                    bsns.add(trimmed.substring(0, comma).trim());
+                }
+            }
+        } catch (IOException ignored) {
+            // Best effort
+        }
+        return bsns;
+    }
+
+    /**
+     * Uses {@code git status --porcelain} in {@code idempiereRoot} to locate modified core OSGi bundle modules,
+     * ignoring IDE metadata files ({@code .classpath}, {@code .project}, {@code .settings/}).
      */
     public List<Path> detectDirtyCoreBundles(Path idempiereRoot) {
         if (processRunner == null || !Files.exists(idempiereRoot.resolve(".git"))) {
@@ -312,6 +356,10 @@ public class DevConfigService {
             }
             int slash = relPath.indexOf('/');
             if (slash > 0) {
+                String insideModule = relPath.substring(slash + 1);
+                if (isIdeMetadataPath(insideModule)) {
+                    continue;
+                }
                 String topDir = relPath.substring(0, slash);
                 Path moduleDir = idempiereRoot.resolve(topDir);
                 if (Files.isRegularFile(moduleDir.resolve("META-INF/MANIFEST.MF"))) {
@@ -320,6 +368,12 @@ public class DevConfigService {
             }
         }
         return new ArrayList<>(modules);
+    }
+
+    private static boolean isIdeMetadataPath(String insideModule) {
+        return insideModule.equals(".classpath")
+                || insideModule.equals(".project")
+                || insideModule.startsWith(".settings/");
     }
 
     /**
@@ -621,7 +675,6 @@ public class DevConfigService {
     public String renderDevYaml(
             Path workspaceDir,
             DiscoveryResult discovery,
-            List<String> coreOverrides,
             int jdwpPort,
             int osgiConsolePort
     ) {
@@ -640,17 +693,6 @@ public class DevConfigService {
         sb.append("  jdwp:\n");
         sb.append("    port: ").append(jdwpPort).append('\n');
         sb.append("    suspend: false\n");
-
-        if (coreOverrides != null && !coreOverrides.isEmpty()) {
-            sb.append("\ncoreOverrides:\n");
-            for (String ov : coreOverrides) {
-                sb.append("  - ").append(ov).append('\n');
-            }
-        } else {
-            sb.append("\n# Optional: mount modified core bundles live over the built product JARs\n");
-            sb.append("# coreOverrides:\n");
-            sb.append("#   - auto\n");
-        }
 
         if (discovery.plugins().isEmpty()) {
             sb.append("\nplugins: []\n");
