@@ -864,6 +864,9 @@ public class DevCommand implements Callable<Integer> {
         @Option(names = {"--plugins-only"}, description = "Build only plugin repositories (skip iDempiere core)")
         boolean pluginsOnly;
 
+        @Option(names = {"--clean"}, description = "Run 'clean verify' instead of incremental 'verify'")
+        boolean clean;
+
         @Option(names = {"-o", "--offline"}, description = "Pass -o (offline) to Maven")
         boolean offline;
 
@@ -916,14 +919,14 @@ public class DevCommand implements Callable<Integer> {
 
                 if (dryRun) {
                     if (buildCore) {
-                        List<String> coreCmd = sourceManager.buildCoreVerifyCommand(resolvedCore, offline, skipTests);
+                        List<String> coreCmd = sourceManager.buildCoreVerifyCommand(resolvedCore, clean, offline, skipTests);
                         System.out.println("Dry-run [core] in " + resolvedCore + ":");
                         System.out.println("  " + String.join(" ", coreCmd));
                     }
                     for (Path pluginRepo : pluginRepos) {
                         Path buildDir = sourceManager.resolvePluginBuildDir(pluginRepo);
                         if (buildDir != null) {
-                            List<String> pluginCmd = sourceManager.buildPluginVerifyCommand(buildDir, resolvedCore, offline, skipTests);
+                            List<String> pluginCmd = sourceManager.buildPluginVerifyCommand(buildDir, resolvedCore, clean, offline, skipTests);
                             System.out.println("Dry-run [plugin] in " + buildDir + ":");
                             System.out.println("  " + String.join(" ", pluginCmd));
                         }
@@ -932,14 +935,14 @@ public class DevCommand implements Callable<Integer> {
                 }
 
                 if (buildCore) {
-                    if (!sourceManager.buildCoreVerify(resolvedCore, offline, skipTests, true)) {
+                    if (!sourceManager.buildCoreVerify(resolvedCore, clean, offline, skipTests, true)) {
                         System.err.println("Error: iDempiere core build failed.");
                         return ExitCodes.IO_ERROR;
                     }
                 }
 
                 for (Path pluginRepo : pluginRepos) {
-                    if (!sourceManager.buildPluginVerify(pluginRepo, resolvedCore, offline, skipTests, true)) {
+                    if (!sourceManager.buildPluginVerify(pluginRepo, resolvedCore, clean, offline, skipTests, true)) {
                         System.err.println("Error: Plugin build failed for " + pluginRepo.getFileName());
                         return ExitCodes.IO_ERROR;
                     }

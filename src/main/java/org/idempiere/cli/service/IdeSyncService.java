@@ -157,6 +157,18 @@ public class IdeSyncService {
                 Path templateProject = Files.isRegularFile(projectBackupFile) ? projectBackupFile : projectFile;
                 String projectName = readProjectName(templateProject, meta.symbolicName());
                 Files.writeString(projectFile, generateMinimalProjectXml(projectName), StandardCharsets.UTF_8);
+
+                // Ensure Java 17 JDT compiler prefs exist so VS Code's bundled JDK 25 never writes Java 25 bytecode
+                Path jdtPrefs = bundleDir.resolve(".settings/org.eclipse.jdt.core.prefs");
+                if (!Files.exists(jdtPrefs)) {
+                    Files.createDirectories(jdtPrefs.getParent());
+                    Files.writeString(jdtPrefs, """
+                            eclipse.preferences.version=1
+                            org.eclipse.jdt.core.compiler.codegen.targetPlatform=17
+                            org.eclipse.jdt.core.compiler.compliance=17
+                            org.eclipse.jdt.core.compiler.source=17
+                            """, StandardCharsets.UTF_8);
+                }
             }
         }
 

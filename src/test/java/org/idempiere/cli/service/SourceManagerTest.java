@@ -146,10 +146,34 @@ class SourceManagerTest {
         List<String> cmd = manager.buildPluginVerifyCommand(restDir, coreDir, true, true);
         assertEquals(mvnw.toAbsolutePath().normalize().toString(), cmd.get(0));
         assertTrue(cmd.contains("verify"));
+        assertFalse(cmd.contains("clean"));
         assertTrue(cmd.contains("-o"));
         assertTrue(cmd.contains("-DskipTests=true"));
         assertTrue(cmd.stream().anyMatch(arg -> arg.startsWith("-Didempiere.core.repository.url=")
                 && arg.contains("idempiere/org.idempiere.p2/target/repository")));
+
+        List<String> cleanCmd = manager.buildPluginVerifyCommand(restDir, coreDir, true, true, true);
+        assertTrue(cleanCmd.indexOf("clean") > 0);
+        assertEquals(cleanCmd.indexOf("clean") + 1, cleanCmd.indexOf("verify"));
+    }
+
+    @Test
+    void testHasIncompatibleBytecodeDetectsClassFilesNewerThanJava17() throws IOException {
+        SourceManager manager = new SourceManager();
+
+        Path repoDir = tempDir.resolve("idempiere-rest");
+        Path classesDir = repoDir.resolve("com.trekglobal.idempiere.rest.api/target/classes/com/example");
+        Files.createDirectories(classesDir);
+
+        // Java 17 class header (magic CAFEBABE, minor 0, major 61 = 0x003D)
+        byte[] java17Header = new byte[]{(byte) 0xCA, (byte) 0xFE, (byte) 0xBA, (byte) 0xBE, 0x00, 0x00, 0x00, 61};
+        Files.write(classesDir.resolve("Java17.class"), java17Header);
+        assertFalse(manager.hasIncompatibleBytecode(repoDir));
+
+        // Java 25 class header (magic CAFEBABE, minor 0, major 69 = 0x0045)
+        byte[] java25Header = new byte[]{(byte) 0xCA, (byte) 0xFE, (byte) 0xBA, (byte) 0xBE, 0x00, 0x00, 0x00, 69};
+        Files.write(classesDir.resolve("Java25.class"), java25Header);
+        assertTrue(manager.hasIncompatibleBytecode(repoDir));
     }
 
     @Test

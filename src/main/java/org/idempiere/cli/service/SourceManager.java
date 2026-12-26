@@ -242,10 +242,14 @@ public class SourceManager {
         return true;
     }
 
-    /**
-     * Runs {@code ./mvnw verify} for iDempiere core.
-     */
     public boolean buildCoreVerify(Path sourceDir, boolean offline, boolean skipTests, boolean liveOutput) {
+        return buildCoreVerify(sourceDir, false, offline, skipTests, liveOutput);
+    }
+
+    /**
+     * Runs {@code ./mvnw [clean] verify} for iDempiere core.
+     */
+    public boolean buildCoreVerify(Path sourceDir, boolean clean, boolean offline, boolean skipTests, boolean liveOutput) {
         Path normalized = sourceDir.toAbsolutePath().normalize();
         if (!Files.exists(normalized.resolve("pom.xml"))) {
             if (sessionLogger != null) {
@@ -255,7 +259,13 @@ public class SourceManager {
             return false;
         }
 
-        List<String> cmd = buildCoreVerifyCommand(normalized, offline, skipTests);
+        boolean effectiveClean = clean || hasIncompatibleBytecode(normalized);
+        if (!clean && effectiveClean) {
+            System.out.println("  Detected stale class files newer than Java 17 under " + normalized.getFileName()
+                    + "; adding 'clean' to avoid osgi.ee=UNKNOWN.");
+        }
+
+        List<String> cmd = buildCoreVerifyCommand(normalized, effectiveClean, offline, skipTests);
         System.out.println("  Running Maven build in " + normalized.getFileName() + " (" + String.join(" ", cmd) + ")...");
         System.out.println("  This may take several minutes on first build.");
 
@@ -280,19 +290,30 @@ public class SourceManager {
         return true;
     }
 
-    /**
-     * Runs {@code mvn verify} for an external plugin repository (such as {@code idempiere-rest} or {@code idempiere-mcp}),
-     * resolving the build directory, falling back to {@code idempiere/mvnw} when no local wrapper exists, and passing
-     * {@code -Didempiere.core.repository.url=...} when the plugin POM references it.
-     */
     public boolean buildPluginVerify(Path repoOrPluginDir, Path idempiereDir, boolean offline, boolean skipTests, boolean liveOutput) {
+        return buildPluginVerify(repoOrPluginDir, idempiereDir, false, offline, skipTests, liveOutput);
+    }
+
+    /**
+     * Runs {@code mvn [clean] verify} for an external plugin repository (such as {@code idempiere-rest} or {@code idempiere-mcp}),
+     * resolving the build directory, falling back to {@code idempiere/mvnw} when no local wrapper exists, passing
+     * {@code -Didempiere.core.repository.url=...} when the plugin POM references it, and automatically adding {@code clean}
+     * if stale bytecode newer than Java 17 (e.g. from an IDE's bundled JDK 25) is detected in {@code target/classes}.
+     */
+    public boolean buildPluginVerify(Path repoOrPluginDir, Path idempiereDir, boolean clean, boolean offline, boolean skipTests, boolean liveOutput) {
         Path buildDir = resolvePluginBuildDir(repoOrPluginDir);
         if (buildDir == null || !Files.exists(buildDir.resolve("pom.xml"))) {
             System.err.println("  No buildable pom.xml found under " + repoOrPluginDir);
             return false;
         }
 
-        List<String> cmd = buildPluginVerifyCommand(buildDir, idempiereDir, offline, skipTests);
+        boolean effectiveClean = clean || hasIncompatibleBytecode(buildDir);
+        if (!clean && effectiveClean) {
+            System.out.println("  Detected stale class files newer than Java 17 under " + buildDir.getFileName()
+                    + "; adding 'clean' to avoid osgi.ee=UNKNOWN.");
+        }
+
+        List<String> cmd = buildPluginVerifyCommand(buildDir, idempiereDir, effectiveClean, offline, skipTests);
         System.out.println("  Running Maven verify in " + buildDir + " (" + String.join(" ", cmd) + ")...");
 
         if (liveOutput) {
@@ -348,8 +369,15 @@ public class SourceManager {
     }
 
     public List<String> buildCoreVerifyCommand(Path idempiereDir, boolean offline, boolean skipTests) {
+        return buildCoreVerifyCommand(idempiereDir, false, offline, skipTests);
+    }
+
+    public List<String> buildCoreVerifyCommand(Path idempiereDir, boolean clean, boolean offline, boolean skipTests) {
         List<String> cmd = new ArrayList<>();
         cmd.add(detectMvnCommand(idempiereDir, idempiereDir));
+        if (clean) {
+            cmd.add("clean");
+        }
         cmd.add("verify");
         if (offline) {
             cmd.add("-o");
@@ -361,8 +389,15 @@ public class SourceManager {
     }
 
     public List<String> buildPluginVerifyCommand(Path buildDir, Path idempiereDir, boolean offline, boolean skipTests) {
+        return buildPluginVerifyCommand(buildDir, idempiereDir, false, offline, skipTests);
+    }
+
+    public List<String> buildPluginVerifyCommand(Path buildDir, Path idempiereDir, boolean clean, boolean offline, boolean skipTests) {
         List<String> cmd = new ArrayList<>();
         cmd.add(detectMvnCommand(buildDir, idempiereDir));
+        if (clean) {
+            cmd.add("clean");
+        }
         cmd.add("verify");
         if (offline) {
             cmd.add("-o");
@@ -375,6 +410,52 @@ public class SourceManager {
             cmd.add("-Didempiere.core.repository.url=" + p2Repo.toUri());
         }
         return cmd;
+    }
+
+    /**
+     * Checks whether any compiled {@code .class} file under {@code buildDir} (or its child modules' {@code target/classes})
+     * has a bytecode major version greater than Java 17 ({@code 61}), which causes Tycho/bnd to emit {@code osgi.ee=UNKNOWN}.
+     */
+    boolean hasIncompatibleBytecode(Path buildDir) {
+        List<Path> classRoots = new ArrayList<>();
+        Path direct = buildDir.resolve("target/classes");
+        if (Files.isDirectory(direct)) {
+            classRoots.add(direct);
+        }
+        try (Stream<Path> children = Files.list(buildDir)) {
+            children.filter(Files::isDirectory)
+                    .map(p -> p.resolve("target/classes"))
+                    .filter(Files::isDirectory)
+                    .forEach(classRoots::add);
+        } catch (IOException ignored) {
+            // Best effort
+        }
+        byte[] header = new byte[8];
+        for (Path classRoot : classRoots) {
+            try (Stream<Path> walk = Files.walk(classRoot)) {
+                for (Path file : walk.filter(Files::isRegularFile)
+                        .filter(p -> p.getFileName().toString().endsWith(".class"))
+                        .toList()) {
+                    try (InputStream in = Files.newInputStream(file)) {
+                        if (in.read(header) == 8
+                                && (header[0] & 0xFF) == 0xCA
+                                && (header[1] & 0xFF) == 0xFE
+                                && (header[2] & 0xFF) == 0xBA
+                                && (header[3] & 0xFF) == 0xBE) {
+                            int major = ((header[6] & 0xFF) << 8) | (header[7] & 0xFF);
+                            if (major > 61) {
+                                return true;
+                            }
+                        }
+                    } catch (IOException ignored) {
+                        // Skip unreadable file
+                    }
+                }
+            } catch (IOException ignored) {
+                // Skip unreadable dir
+            }
+        }
+        return false;
     }
 
     private boolean isModulelessParentPom(Path pomFile) {
