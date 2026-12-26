@@ -329,6 +329,102 @@ public class DevConfigService {
     }
 
     /**
+     * Detects core server modules that need compilation before booting:
+     * <ol>
+     *   <li>Any core module with uncommitted Git changes (ignoring {@code .classpath}, {@code .project}, {@code .settings/}).</li>
+     *   <li>Any core server module (present in {@code bundles.info}) whose {@code target/classes} is missing
+     *       or stale relative to {@code src/*.java}, {@code META-INF/MANIFEST.MF}, or {@code OSGI-INF/*.xml}
+     *       (catches {@code git pull}, branch switches, and already-committed edits).</li>
+     * </ol>
+     */
+    public List<Path> detectCoreModulesNeedingBuild(ResolvedRuntime runtime) {
+        if (runtime == null || runtime.idempiereRoot() == null) {
+            return List.of();
+        }
+        Set<Path> needsBuild = new LinkedHashSet<>(detectDirtyCoreBundles(runtime.idempiereRoot()));
+        Set<String> serverBsns = readBundleSymbolicNamesFromBundlesInfo(runtime.bundlesInfo());
+        if (serverBsns.isEmpty()) {
+            return new ArrayList<>(needsBuild);
+        }
+
+        for (Path moduleDir : discoverCoreSourceModules(runtime.idempiereRoot())) {
+            if (needsBuild.contains(moduleDir)) {
+                continue;
+            }
+            Optional<OsgiManifestReader.BundleMetadata> metaOpt = manifestReader.read(moduleDir);
+            if (metaOpt.isEmpty() || !serverBsns.contains(metaOpt.get().symbolicName())) {
+                continue;
+            }
+            if (isModuleStale(moduleDir)) {
+                needsBuild.add(moduleDir);
+            }
+        }
+        return new ArrayList<>(needsBuild);
+    }
+
+    boolean isModuleStale(Path moduleDir) {
+        Path srcDir = moduleDir.resolve("src");
+        if (!Files.isDirectory(srcDir)) {
+            return false;
+        }
+        Path classesDir = moduleDir.resolve("target/classes");
+        try (Stream<Path> walk = Files.walk(srcDir)) {
+            List<Path> javaFiles = walk
+                    .filter(Files::isRegularFile)
+                    .filter(p -> p.getFileName().toString().endsWith(".java"))
+                    .toList();
+            if (javaFiles.isEmpty()) {
+                return false;
+            }
+            if (!Files.isDirectory(classesDir)) {
+                return true;
+            }
+            long newestClassMtime = 0L;
+            for (Path javaFile : javaFiles) {
+                Path rel = srcDir.relativize(javaFile);
+                String relStr = rel.toString();
+                String classRel = relStr.substring(0, relStr.length() - ".java".length()) + ".class";
+                Path classFile = classesDir.resolve(classRel);
+                if (!Files.isRegularFile(classFile)) {
+                    // package-info.java may not produce a .class file unless annotated
+                    if ("package-info.java".equals(javaFile.getFileName().toString())) {
+                        continue;
+                    }
+                    return true;
+                }
+                long javaMtime = Files.getLastModifiedTime(javaFile).toMillis();
+                long classMtime = Files.getLastModifiedTime(classFile).toMillis();
+                if (classMtime > newestClassMtime) {
+                    newestClassMtime = classMtime;
+                }
+                if (javaMtime > classMtime) {
+                    return true;
+                }
+            }
+            if (newestClassMtime > 0) {
+                Path manifest = moduleDir.resolve("META-INF/MANIFEST.MF");
+                if (Files.isRegularFile(manifest)
+                        && Files.getLastModifiedTime(manifest).toMillis() > newestClassMtime) {
+                    return true;
+                }
+                Path osgiInf = moduleDir.resolve("OSGI-INF");
+                if (Files.isDirectory(osgiInf)) {
+                    try (Stream<Path> dsWalk = Files.walk(osgiInf)) {
+                        for (Path dsFile : dsWalk.filter(Files::isRegularFile).toList()) {
+                            if (Files.getLastModifiedTime(dsFile).toMillis() > newestClassMtime) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (IOException ignored) {
+            return false;
+        }
+        return false;
+    }
+
+    /**
      * Uses {@code git status --porcelain} in {@code idempiereRoot} to locate modified core OSGi bundle modules,
      * ignoring IDE metadata files ({@code .classpath}, {@code .project}, {@code .settings/}).
      */

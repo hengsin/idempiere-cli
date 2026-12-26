@@ -107,14 +107,16 @@ public class DevCommand implements Callable<Integer> {
             DevConfig config = devConfigService.load(found.get());
             DevConfigService.ResolvedRuntime runtime = devConfigService.resolveRuntime(config);
 
-            // Optional pre-boot compilation (dirty core modules + local path: plugins)
+            // Optional pre-boot compilation (dirty/stale core modules + local path: plugins)
             if (build) {
-                List<Path> dirtyCore = devConfigService.detectDirtyCoreBundles(runtime.idempiereRoot());
-                if (!dirtyCore.isEmpty()) {
-                    if (!bundleBuildService.buildCoreModules(runtime.idempiereRoot(), dirtyCore)) {
-                        System.err.println("Error: Failed to compile modified core module(s).");
+                List<Path> coreToBuild = devConfigService.detectCoreModulesNeedingBuild(runtime);
+                if (!coreToBuild.isEmpty()) {
+                    if (!bundleBuildService.buildCoreModules(runtime.idempiereRoot(), coreToBuild)) {
+                        System.err.println("Error: Failed to compile modified/stale core module(s).");
                         return ExitCodes.IO_ERROR;
                     }
+                } else {
+                    System.out.println("Core modules up to date (all target/classes match sources; use 'idp dev build' for a full mvnw verify).");
                 }
                 for (DevConfig.PluginEntry plugin : config.getPlugins()) {
                     if (plugin.isLocalPath()) {

@@ -230,4 +230,28 @@ class DevConfigAndOverlayTest {
         assertEquals("./idempiere", reloaded.getRuntime().getIdempiere());
         assertEquals(2, reloaded.getPlugins().size());
     }
+
+    @Test
+    void testIsModuleStaleDetectsMissingOrOutdatedClasses(@TempDir Path tempDir) throws IOException {
+        Path mod = tempDir.resolve("org.adempiere.base");
+        Path javaFile = mod.resolve("src/org/compiere/Demo.java");
+        Path classFile = mod.resolve("target/classes/org/compiere/Demo.class");
+        Files.createDirectories(javaFile.getParent());
+        Files.writeString(javaFile, "package org.compiere; class Demo {}", StandardCharsets.UTF_8);
+
+        // Missing target/classes -> stale
+        assertTrue(devConfigService.isModuleStale(mod));
+
+        // Class newer than Java -> up to date
+        Files.createDirectories(classFile.getParent());
+        Files.writeString(classFile, "bytecode", StandardCharsets.UTF_8);
+        long now = System.currentTimeMillis();
+        Files.setLastModifiedTime(javaFile, java.nio.file.attribute.FileTime.fromMillis(now - 5000));
+        Files.setLastModifiedTime(classFile, java.nio.file.attribute.FileTime.fromMillis(now));
+        assertFalse(devConfigService.isModuleStale(mod));
+
+        // Java newer than Class (e.g. after git pull / committed edit) -> stale
+        Files.setLastModifiedTime(javaFile, java.nio.file.attribute.FileTime.fromMillis(now + 5000));
+        assertTrue(devConfigService.isModuleStale(mod));
+    }
 }
