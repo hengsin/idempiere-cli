@@ -82,6 +82,7 @@ public class IdeSyncService {
         String target = (ideTarget != null && !ideTarget.isBlank()) ? ideTarget.trim().toLowerCase() : "idea";
         boolean syncVscode = "all".equals(target) || "vscode".equals(target);
         boolean syncIdea = "all".equals(target) || "idea".equals(target) || "intellij".equals(target);
+        boolean syncEclipse = "all".equals(target) || "eclipse".equals(target);
         if (syncVscode) {
             Files.createDirectories(backupDir);
         }
@@ -187,6 +188,10 @@ public class IdeSyncService {
         if (syncIdea) {
             generatedEditorFiles.addAll(generateIdeaProjectFiles(
                     baseDir, coreSourceSet, localModuleDirsByBsn, localMetaByBsn, resolvedByBsn, jdwpPort));
+        }
+
+        if (syncEclipse) {
+            generatedEditorFiles.addAll(generateEclipseLaunchFiles(baseDir, localModuleDirsByBsn, jdwpPort));
         }
 
         return new SyncResult(syncedClasspaths, generatedEditorFiles, new ArrayList<>(unresolved), backupDir);
@@ -913,6 +918,50 @@ public class IdeSyncService {
         }
         xml.append("      </library>\n");
         xml.append("    </orderEntry>\n");
+    }
+
+    /**
+     * Generates Eclipse Remote Java Application {@code .launch} files under {@code <baseDir>/.eclipse/}
+     * so Eclipse users can attach to {@code idp dev --debug} (port 5005) and {@code idp test --debug} (port 5006)
+     * without modifying any PDE {@code .classpath} or {@code .project} files.
+     */
+    private List<Path> generateEclipseLaunchFiles(
+            Path baseDir,
+            Map<String, Path> localModuleDirsByBsn,
+            int jdwpPort
+    ) throws IOException {
+        List<Path> created = new ArrayList<>();
+        Path eclipseDir = baseDir.resolve(".eclipse");
+        Files.createDirectories(eclipseDir);
+
+        String anchorProject = localModuleDirsByBsn.containsKey("org.adempiere.base")
+                ? "org.adempiere.base"
+                : localModuleDirsByBsn.keySet().stream().findFirst().orElse("org.adempiere.base");
+
+        Path serverLaunch = eclipseDir.resolve("Attach_iDempiere_Server_" + jdwpPort + ".launch");
+        Files.writeString(serverLaunch, buildEclipseRemoteLaunchXml(anchorProject, jdwpPort), StandardCharsets.UTF_8);
+        created.add(serverLaunch);
+
+        Path testLaunch = eclipseDir.resolve("Attach_iDempiere_Tests_5006.launch");
+        Files.writeString(testLaunch, buildEclipseRemoteLaunchXml(anchorProject, 5006), StandardCharsets.UTF_8);
+        created.add(testLaunch);
+
+        return created;
+    }
+
+    private String buildEclipseRemoteLaunchXml(String projectName, int port) {
+        return """
+                <?xml version="1.0" encoding="UTF-8" standalone="no"?>
+                <launchConfiguration type="org.eclipse.jdt.launching.remoteJavaApplication">
+                    <booleanAttribute key="org.eclipse.jdt.launching.ALLOW_TERMINATE" value="false"/>
+                    <mapAttribute key="org.eclipse.jdt.launching.CONNECT_MAP">
+                        <mapEntry key="hostname" value="localhost"/>
+                        <mapEntry key="port" value="%d"/>
+                    </mapAttribute>
+                    <stringAttribute key="org.eclipse.jdt.launching.PROJECT_ATTR" value="%s"/>
+                    <stringAttribute key="org.eclipse.jdt.launching.VM_CONNECTOR_ID" value="org.eclipse.jdt.launching.socketAttachConnector"/>
+                </launchConfiguration>
+                """.formatted(port, escapeXml(projectName));
     }
 
     private String buildIdeaRemoteDebugXml(String name, int port) {

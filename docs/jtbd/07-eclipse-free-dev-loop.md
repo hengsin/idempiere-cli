@@ -2,6 +2,8 @@
 
 Run, reload, test, and debug iDempiere core and multi-plugin stacks (for example core + `idempiere-rest` + `idempiere-mcp`) from the terminal using VS Code, Antigravity, IntelliJ IDEA, or AI coding agents without Eclipse PDE.
 
+> For detailed per-IDE setup and debugging workflows (IntelliJ IDEA Community, Eclipse, and VS Code / Antigravity / Cursor), see [IDE Workflows](08-ide-workflows.md).
+
 ## Prerequisites
 
 - Built iDempiere core checkout (`./mvnw verify` completed so `org.idempiere.p2/target/products/org.adempiere.server.product/...` exists)

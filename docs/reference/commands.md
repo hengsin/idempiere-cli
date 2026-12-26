@@ -164,7 +164,15 @@ idempiere-cli mcp inspect --dry-run
 ```
 
 ### `ide`
-Synchronize IDE project metadata and generate editor debug/workspace configs (`.vscode/launch.json`, `.vscode/settings.json`, `idempiere-dev.code-workspace`, and `.idea/` for IntelliJ IDEA), restore backed-up PDE `.classpath`/`.project` files, or scaffold `AGENTS.md` for AI coding agents.
+Synchronize IDE project metadata and generate editor debug/workspace configs (defaults to IntelliJ IDEA `.idea/`; supports `--ide=eclipse` for `.eclipse/*.launch`, `--ide=vscode` for `.classpath`/`.project`/`.vscode/*`/`idempiere-dev.code-workspace`, or `--ide=all`), restore backed-up PDE `.classpath`/`.project` files, or scaffold `AGENTS.md` for AI coding agents. See [IDE Workflows](../jtbd/08-ide-workflows.md).
+
+```bash
+idempiere-cli ide sync                           # Default: IntelliJ IDEA (.idea/, zero tracked-file changes)
+idempiere-cli ide sync --ide=eclipse             # Eclipse Remote Java Application .launch files (5005/5006)
+idempiere-cli ide sync --ide=vscode              # Opt-in: VS Code / Antigravity / Cursor JDT LS configs
+idempiere-cli ide restore                        # Restore backed-up PDE .classpath/.project files
+idempiere-cli ide ai-init --global               # Install global skill for Codex / Antigravity / Claude Code
+```
 
 ```bash
 idempiere-cli ide sync

@@ -41,7 +41,7 @@ public class IdeCommand {
         @Option(names = {"-c", "--config"}, description = "Path to idempiere.dev.yaml (default: auto-discover)")
         Path configPath;
 
-        @Option(names = {"--ide"}, description = "Target editor configs: idea, vscode, all (default: idea)",
+        @Option(names = {"--ide"}, description = "Target editor configs: idea, eclipse, vscode, all (default: idea)",
                 defaultValue = "idea")
         String ide;
 

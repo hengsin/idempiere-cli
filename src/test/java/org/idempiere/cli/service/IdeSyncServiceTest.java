@@ -128,7 +128,21 @@ class IdeSyncServiceTest {
         assertTrue(Files.isRegularFile(tempDir.resolve(".idea/modules.xml")));
         assertTrue(Files.isRegularFile(tempDir.resolve(".idea/modules/org.example.myplugin.iml")));
 
-        // 2. Full sync (--ide=all) also rewrites .classpath/.project and generates VS Code configs
+        // 2. Eclipse-only sync generates Remote Java Application .launch files without touching .classpath
+        IdeSyncService.SyncResult eclipseOnly = ideSyncService.sync(config, runtime, "eclipse", "idempiere-dev.code-workspace");
+        assertTrue(eclipseOnly.syncedClasspaths().isEmpty(), "--ide=eclipse must not modify .classpath files");
+        assertEquals(originalBaseClasspath, Files.readString(baseClasspathFile, StandardCharsets.UTF_8));
+        assertEquals(originalClasspath, Files.readString(classpathFile, StandardCharsets.UTF_8));
+        Path serverLaunch = tempDir.resolve(".eclipse/Attach_iDempiere_Server_5005.launch");
+        Path testLaunch = tempDir.resolve(".eclipse/Attach_iDempiere_Tests_5006.launch");
+        assertTrue(Files.isRegularFile(serverLaunch));
+        assertTrue(Files.isRegularFile(testLaunch));
+        String serverLaunchXml = Files.readString(serverLaunch, StandardCharsets.UTF_8);
+        assertTrue(serverLaunchXml.contains("org.eclipse.jdt.launching.remoteJavaApplication"));
+        assertTrue(serverLaunchXml.contains("value=\"5005\""));
+        assertTrue(serverLaunchXml.contains("value=\"org.adempiere.base\""));
+
+        // 3. Full sync (--ide=all) also rewrites .classpath/.project and generates VS Code + IDEA + Eclipse configs
         IdeSyncService.SyncResult syncResult = ideSyncService.sync(config, runtime, "all", "idempiere-dev.code-workspace");
 
         assertEquals(2, syncResult.syncedClasspaths().size());
