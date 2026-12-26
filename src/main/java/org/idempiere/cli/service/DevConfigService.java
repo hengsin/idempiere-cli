@@ -426,8 +426,10 @@ public class DevConfigService {
     }
 
     /**
-     * Auto-discovers an iDempiere core checkout (or prebuilt product), built p2 plugin repos,
+     * Discovers an iDempiere core checkout (or prebuilt product), built p2 plugin repos,
      * and local OSGi source plugins around {@code workspaceDir}.
+     *
+     * <p>Backward-compatible overload scanning all immediate subdirectories when {@code autoScan} is true.
      */
     public DiscoveryResult discoverWorkspace(
             Path workspaceDir,
@@ -436,10 +438,67 @@ public class DevConfigService {
             List<Path> explicitP2Repos,
             boolean autoScan
     ) throws IOException {
+        return discoverWorkspace(workspaceDir, explicitIdempiere, explicitPlugins, explicitP2Repos,
+                List.of(), autoScan, List.of());
+    }
+
+    /**
+     * Discovers an iDempiere core checkout and plugins with scoped directory selection.
+     *
+     * @param workspaceDir      directory where {@code idempiere.dev.yaml} will be written
+     * @param explicitIdempiere optional explicit path to iDempiere core/product
+     * @param explicitPlugins   explicit local source plugin paths ({@code --plugin})
+     * @param explicitP2Repos   explicit p2 repository paths ({@code --p2})
+     * @param scanTargets       specific subdirectories/paths to scan (when non-empty, ONLY these are scanned)
+     * @param scanAll           when {@code true} (and {@code scanTargets} is empty), scans all immediate subdirectories
+     * @param excludeNames      directory names or BSNs to skip when scanning
+     */
+    public DiscoveryResult discoverWorkspace(
+            Path workspaceDir,
+            Path explicitIdempiere,
+            List<Path> explicitPlugins,
+            List<Path> explicitP2Repos,
+            List<Path> scanTargets,
+            boolean scanAll,
+            List<String> excludeNames
+    ) throws IOException {
         Path normWs = workspaceDir.toAbsolutePath().normalize();
+        Set<String> excludes = new LinkedHashSet<>();
+        if (excludeNames != null) {
+            for (String ex : excludeNames) {
+                if (ex != null && !ex.isBlank()) {
+                    excludes.add(ex.trim());
+                }
+            }
+        }
+
+        // Resolve scoped scan targets (relative to workspaceDir)
+        List<Path> resolvedTargets = new ArrayList<>();
+        if (scanTargets != null) {
+            for (Path raw : scanTargets) {
+                Path p = raw.isAbsolute() ? raw.normalize() : normWs.resolve(raw).normalize();
+                if (!Files.isDirectory(p)) {
+                    throw new IOException("Scan target directory does not exist: " + p);
+                }
+                resolvedTargets.add(p);
+            }
+        }
+
+        // Determine iDempiere root: explicit --idempiere > matching scanTarget > auto-detect
         Path idempiereDir = explicitIdempiere != null
-                ? explicitIdempiere.toAbsolutePath().normalize()
-                : detectIdempiereDirectory(normWs);
+                ? (explicitIdempiere.isAbsolute() ? explicitIdempiere.normalize() : normWs.resolve(explicitIdempiere).normalize())
+                : null;
+        if (idempiereDir == null) {
+            for (Path target : resolvedTargets) {
+                if (isIdempiereDirectory(target)) {
+                    idempiereDir = target;
+                    break;
+                }
+            }
+        }
+        if (idempiereDir == null) {
+            idempiereDir = detectIdempiereDirectory(normWs);
+        }
 
         Path realIdempiere = idempiereDir != null && Files.exists(idempiereDir)
                 ? idempiereDir.toRealPath()
@@ -450,7 +509,7 @@ public class DevConfigService {
         // 1. Explicit --plugin entries (highest precedence)
         if (explicitPlugins != null) {
             for (Path p : explicitPlugins) {
-                Path abs = p.toAbsolutePath().normalize();
+                Path abs = p.isAbsolute() ? p.normalize() : normWs.resolve(p).normalize();
                 Optional<OsgiManifestReader.BundleMetadata> meta = manifestReader.read(abs);
                 String bsn = meta.map(OsgiManifestReader.BundleMetadata::symbolicName)
                         .orElse(abs.getFileName().toString());
@@ -462,87 +521,93 @@ public class DevConfigService {
         // 2. Explicit --p2 entries
         if (explicitP2Repos != null) {
             for (Path repo : explicitP2Repos) {
-                Path abs = repo.toAbsolutePath().normalize();
+                Path abs = repo.isAbsolute() ? repo.normalize() : normWs.resolve(repo).normalize();
                 addDiscoveredP2Repo(normWs, abs, null, byId);
             }
         }
 
-        // 3. Auto-discover sibling/child plugins and p2 repos under workspaceDir
-        if (autoScan) {
-            Set<Path> visitedRealDirs = new LinkedHashSet<>();
-            if (realIdempiere != null) {
-                visitedRealDirs.add(realIdempiere);
-            }
-
-            List<Path> topDirs = new ArrayList<>();
-            // If workspaceDir itself is a plugin (not core), include it
+        // 3. Determine which directories to scan for plugins
+        List<Path> dirsToScan = new ArrayList<>();
+        if (!resolvedTargets.isEmpty()) {
+            dirsToScan.addAll(resolvedTargets);
+        } else if (scanAll) {
             if (Files.isRegularFile(normWs.resolve("META-INF/MANIFEST.MF"))
                     && (realIdempiere == null || !normWs.toRealPath().equals(realIdempiere))) {
-                topDirs.add(normWs);
+                dirsToScan.add(normWs);
             }
             try (Stream<Path> children = Files.list(normWs)) {
-                children.filter(Files::isDirectory).sorted().forEach(topDirs::add);
+                children.filter(Files::isDirectory).sorted().forEach(dirsToScan::add);
+            }
+        } else if (Files.isRegularFile(normWs.resolve("META-INF/MANIFEST.MF"))
+                && (realIdempiere == null || !normWs.toRealPath().equals(realIdempiere))) {
+            // Safe default: if run directly inside a single plugin directory, include that plugin itself
+            dirsToScan.add(normWs);
+        }
+
+        Set<Path> visitedRealDirs = new LinkedHashSet<>();
+        if (realIdempiere != null) {
+            visitedRealDirs.add(realIdempiere);
+        }
+
+        for (Path child : dirsToScan) {
+            String dirName = child.getFileName().toString();
+            if (excludes.contains(dirName) || dirName.startsWith(".")
+                    || "target".equals(dirName) || "node_modules".equals(dirName)) {
+                continue;
+            }
+            Path realChild;
+            try {
+                realChild = child.toRealPath();
+            } catch (IOException e) {
+                continue;
+            }
+            if (!visitedRealDirs.add(realChild)) {
+                continue;
             }
 
-            for (Path child : topDirs) {
-                String dirName = child.getFileName().toString();
-                if (dirName.startsWith(".") || "target".equals(dirName) || "node_modules".equals(dirName)) {
-                    continue;
-                }
-                Path realChild;
-                try {
-                    realChild = child.toRealPath();
-                } catch (IOException e) {
-                    continue;
-                }
-                if (!visitedRealDirs.add(realChild)) {
-                    continue;
-                }
+            // Case A: child itself is a standalone OSGi plugin
+            if (Files.isRegularFile(child.resolve("META-INF/MANIFEST.MF"))) {
+                addLocalPluginIfEligible(normWs, child, excludes, byId);
+                continue;
+            }
 
-                // Case A: child itself is a standalone OSGi plugin
-                if (Files.isRegularFile(child.resolve("META-INF/MANIFEST.MF"))) {
-                    addLocalPluginIfEligible(normWs, child, byId);
-                    continue;
-                }
-
-                // Case B: multi-module repo (check for built p2 repo + plugin submodules)
-                List<Path> subModules = new ArrayList<>();
-                List<Path> p2Repos = new ArrayList<>();
-                try (Stream<Path> subs = Files.list(child)) {
-                    for (Path sub : subs.filter(Files::isDirectory).sorted().toList()) {
-                        String subName = sub.getFileName().toString();
-                        if (subName.startsWith(".") || "target".equals(subName)) {
-                            continue;
-                        }
-                        Path p2Candidate = sub.resolve("target/repository");
-                        if (Files.isDirectory(p2Candidate.resolve("plugins"))) {
-                            p2Repos.add(p2Candidate);
-                        } else if (Files.isRegularFile(sub.resolve("META-INF/MANIFEST.MF"))) {
-                            subModules.add(sub);
-                        }
+            // Case B: multi-module repo (check for built p2 repo + plugin submodules)
+            List<Path> subModules = new ArrayList<>();
+            List<Path> p2Repos = new ArrayList<>();
+            try (Stream<Path> subs = Files.list(child)) {
+                for (Path sub : subs.filter(Files::isDirectory).sorted().toList()) {
+                    String subName = sub.getFileName().toString();
+                    if (subName.startsWith(".") || "target".equals(subName) || excludes.contains(subName)) {
+                        continue;
                     }
-                } catch (IOException ignored) {
-                    continue;
+                    Path p2Candidate = sub.resolve("target/repository");
+                    if (Files.isDirectory(p2Candidate.resolve("plugins"))) {
+                        p2Repos.add(p2Candidate);
+                    } else if (Files.isRegularFile(sub.resolve("META-INF/MANIFEST.MF"))) {
+                        subModules.add(sub);
+                    }
                 }
+            } catch (IOException ignored) {
+                continue;
+            }
 
-                // Prefer built p2 repo for repos that publish one (matching submodule BSNs), else mount submodules as path:
-                Set<String> repoOwnedBsns = new LinkedHashSet<>();
+            Set<String> repoOwnedBsns = new LinkedHashSet<>();
+            for (Path sub : subModules) {
+                manifestReader.read(sub).ifPresent(m -> {
+                    String bsn = m.symbolicName();
+                    if (!excludes.contains(bsn) && !bsn.endsWith(".test") && !bsn.endsWith(".tests")) {
+                        repoOwnedBsns.add(bsn);
+                    }
+                });
+            }
+
+            if (!p2Repos.isEmpty() && !repoOwnedBsns.isEmpty()) {
+                for (Path p2Repo : p2Repos) {
+                    addDiscoveredP2Repo(normWs, p2Repo, repoOwnedBsns, byId);
+                }
+            } else {
                 for (Path sub : subModules) {
-                    manifestReader.read(sub).ifPresent(m -> {
-                        if (!m.symbolicName().endsWith(".test") && !m.symbolicName().endsWith(".tests")) {
-                            repoOwnedBsns.add(m.symbolicName());
-                        }
-                    });
-                }
-
-                if (!p2Repos.isEmpty() && !repoOwnedBsns.isEmpty()) {
-                    for (Path p2Repo : p2Repos) {
-                        addDiscoveredP2Repo(normWs, p2Repo, repoOwnedBsns, byId);
-                    }
-                } else {
-                    for (Path sub : subModules) {
-                        addLocalPluginIfEligible(normWs, sub, byId);
-                    }
+                    addLocalPluginIfEligible(normWs, sub, excludes, byId);
                 }
             }
         }
@@ -651,10 +716,16 @@ public class DevConfigService {
                 && Files.isDirectory(dir.resolve("org.adempiere.base"));
     }
 
-    private void addLocalPluginIfEligible(Path workspaceDir, Path pluginDir, Map<String, DiscoveredPlugin> byId) {
+    private void addLocalPluginIfEligible(
+            Path workspaceDir,
+            Path pluginDir,
+            Set<String> excludes,
+            Map<String, DiscoveredPlugin> byId
+    ) {
         manifestReader.read(pluginDir).ifPresent(meta -> {
             String bsn = meta.symbolicName();
-            if (meta.sourceBundle() || bsn.endsWith(".test") || bsn.endsWith(".tests")) {
+            if (meta.sourceBundle() || excludes.contains(bsn)
+                    || bsn.endsWith(".test") || bsn.endsWith(".tests")) {
                 return;
             }
             byId.putIfAbsent(bsn, new DiscoveredPlugin(

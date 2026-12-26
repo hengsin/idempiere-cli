@@ -111,7 +111,10 @@ Includes:
 Auto-generate `idempiere.dev.yaml` (`dev init`) or launch iDempiere Equinox from an ephemeral, non-mutating overlay (no Eclipse PDE required).
 
 ```bash
-idempiere-cli dev init
+idempiere-cli dev init                                    # Core only (no subfolder scan)
+idempiere-cli dev init idempiere idempiere-rest idempiere-mcp   # Scan ONLY the listed folders
+idempiere-cli dev init -i                                 # Interactive plugin picker
+idempiere-cli dev init --scan --exclude=old-plugin        # Opt-in full scan with exclusions
 idempiere-cli dev init --plugin=../other-repo/org.example.plugin --sync
 idempiere-cli dev --debug
 idempiere-cli dev --debug --watch

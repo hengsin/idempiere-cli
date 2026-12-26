@@ -195,8 +195,23 @@ class DevConfigAndOverlayTest {
         Files.writeString(testBundle.resolve("META-INF/MANIFEST.MF"),
                 "Manifest-Version: 1.0\nBundle-SymbolicName: org.idempiere.mcp.server.test\nBundle-Version: 1.0.0.qualifier\n");
 
+        // Unrelated plugin in same workspace (must be ignored by default and by scoped target list)
+        Path otherPlugin = tempDir.resolve("unrelated-plugin");
+        Files.createDirectories(otherPlugin.resolve("META-INF"));
+        Files.writeString(otherPlugin.resolve("META-INF/MANIFEST.MF"),
+                "Manifest-Version: 1.0\nBundle-SymbolicName: org.example.unrelated\nBundle-Version: 1.0.0\n");
+
+        // 1. Default (scanAll=false, no targets) does NOT scan subfolders
+        DevConfigService.DiscoveryResult defaultDiscovery = devConfigService.discoverWorkspace(
+                tempDir, null, List.of(), List.of(), List.of(), false, List.of());
+        assertEquals(core.toAbsolutePath().normalize(), defaultDiscovery.idempiereDir());
+        assertTrue(defaultDiscovery.plugins().isEmpty());
+
+        // 2. Scoped targets scan ONLY idempiere, idempiere-rest, idempiere-mcp (skipping unrelated-plugin)
         DevConfigService.DiscoveryResult discovery = devConfigService.discoverWorkspace(
-                tempDir, null, List.of(), List.of(), true);
+                tempDir, null, List.of(), List.of(),
+                List.of(Path.of("idempiere"), Path.of("idempiere-rest"), Path.of("idempiere-mcp")),
+                false, List.of());
 
         assertEquals(core.toAbsolutePath().normalize(), discovery.idempiereDir());
         assertEquals(2, discovery.plugins().size());
@@ -204,6 +219,7 @@ class DevConfigAndOverlayTest {
                 "com.trekglobal.idempiere.rest.api".equals(p.id()) && p.source() != null && p.source().startsWith("p2:file://")));
         assertTrue(discovery.plugins().stream().anyMatch(p ->
                 "org.idempiere.mcp.server".equals(p.id()) && "./idempiere-mcp/org.idempiere.mcp.server".equals(p.path())));
+        assertFalse(discovery.plugins().stream().anyMatch(p -> "org.example.unrelated".equals(p.id())));
 
         String yaml = devConfigService.renderDevYaml(tempDir, discovery, List.of("auto"), 5005, 12612);
         Path generated = tempDir.resolve("idempiere.dev.yaml");

@@ -18,11 +18,16 @@ idempiere-cli setup-dev-env --ide=vscode --with-docker --non-interactive
 
 ## 1. Generate `idempiere.dev.yaml`
 
-Run `dev init` in your workspace directory (parent of `idempiere/` and your plugin repos) to auto-discover core, built p2 repos, and local source plugins:
+Run `dev init` in your workspace directory (parent of `idempiere/` and your plugin repos). Subfolders are **not** scanned by default — pass the exact folders you want, use `-i` for an interactive picker, or pass `--scan`:
 
 ```bash
-idempiere-cli dev init
-# Optional: include plugins outside the current directory and sync IDE configs immediately
+# Scan ONLY idempiere, idempiere-rest, and idempiere-mcp
+idempiere-cli dev init idempiere idempiere-rest idempiere-mcp
+
+# Or pick interactively from discovered plugins
+idempiere-cli dev init -i
+
+# Or include plugins outside the current directory and sync IDE configs immediately
 idempiere-cli dev init --plugin=../idempiere-master/idempiere-mcp/org.idempiere.mcp.server --sync
 ```
 

@@ -12,6 +12,7 @@ import org.idempiere.cli.service.OsgiManifestReader;
 import org.idempiere.cli.util.ExitCodes;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
+import picocli.CommandLine.Parameters;
 
 import java.io.Closeable;
 import java.nio.charset.StandardCharsets;
@@ -21,6 +22,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Scanner;
 import java.util.Set;
 import java.util.concurrent.Callable;
 
@@ -293,10 +295,14 @@ public class DevCommand implements Callable<Integer> {
 
     @Command(
             name = "init",
-            description = "Auto-discover iDempiere core and nearby plugins to generate idempiere.dev.yaml",
+            description = "Generate idempiere.dev.yaml (pass specific folders to scan, or use --scan / -i)",
             mixinStandardHelpOptions = true
     )
     public static class InitSubcommand implements Callable<Integer> {
+
+        @Parameters(arity = "0..*",
+                description = "Specific directories to scan (e.g. idempiere idempiere-rest idempiere-mcp). When omitted, subfolders are NOT scanned unless --scan or -i is passed.")
+        List<Path> scanTargets = new ArrayList<>();
 
         @Option(names = {"--dir"}, description = "Workspace directory where idempiere.dev.yaml will be written (default: current directory)",
                 defaultValue = ".")
@@ -321,8 +327,15 @@ public class DevCommand implements Callable<Integer> {
         @Option(names = {"--osgi-port"}, description = "OSGi telnet console port (default: 12612)", defaultValue = "12612")
         int osgiPort;
 
-        @Option(names = {"--no-scan"}, description = "Disable automatic scanning of sibling/child plugin directories")
-        boolean noScan;
+        @Option(names = {"--scan"}, description = "Scan all immediate subdirectories for plugins and p2 repos")
+        boolean scanAll;
+
+        @Option(names = {"-i", "--interactive"}, description = "Scan subdirectories and interactively select which plugins to include")
+        boolean interactive;
+
+        @Option(names = {"--exclude"}, split = ",",
+                description = "Comma-separated folder names or Bundle-SymbolicNames to skip during scan")
+        List<String> excludeNames = new ArrayList<>();
 
         @Option(names = {"--sync"}, description = "Immediately run 'ide sync' after generating idempiere.dev.yaml")
         boolean syncAfter;
@@ -350,8 +363,25 @@ public class DevCommand implements Callable<Integer> {
                     return ExitCodes.STATE_ERROR;
                 }
 
+                boolean effectiveScanAll = scanAll || (interactive && scanTargets.isEmpty());
                 DevConfigService.DiscoveryResult discovery = devConfigService.discoverWorkspace(
-                        targetDir, idempiereDir, plugins, p2Repos, !noScan);
+                        targetDir, idempiereDir, plugins, p2Repos, scanTargets, effectiveScanAll, excludeNames);
+
+                if (interactive && !discovery.plugins().isEmpty()) {
+                    List<DevConfigService.DiscoveredPlugin> selected = new ArrayList<>();
+                    @SuppressWarnings("resource")
+                    Scanner scanner = new Scanner(System.in);
+                    System.out.println("Select plugins to include in idempiere.dev.yaml:");
+                    for (DevConfigService.DiscoveredPlugin p : discovery.plugins()) {
+                        String loc = p.source() != null ? p.source() : p.path();
+                        System.out.print("  Include " + p.id() + " (" + loc + ")? [Y/n] ");
+                        String answer = scanner.hasNextLine() ? scanner.nextLine().trim() : "y";
+                        if (!answer.equalsIgnoreCase("n") && !answer.equalsIgnoreCase("no")) {
+                            selected.add(p);
+                        }
+                    }
+                    discovery = new DevConfigService.DiscoveryResult(discovery.idempiereDir(), selected);
+                }
 
                 if (discovery.idempiereDir() == null) {
                     System.err.println("Warning: Could not auto-detect an iDempiere directory under " + targetDir
