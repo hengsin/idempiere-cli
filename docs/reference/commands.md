@@ -25,7 +25,7 @@ Java preflight is branch-aware:
 ```bash
 idempiere-cli setup-dev-env --with-docker
 idempiere-cli setup-dev-env --ide=vscode --with-docker --non-interactive
-idempiere-cli setup-dev-env --ide=zed --with-docker --non-interactive
+idempiere-cli setup-dev-env --ide=idea --with-docker --non-interactive
 idempiere-cli setup-dev-env --db=oracle --with-docker
 idempiere-cli setup-dev-env --with-docker --skip-workspace --non-interactive
 ```
@@ -164,7 +164,7 @@ idempiere-cli mcp inspect --dry-run
 ```
 
 ### `ide`
-Synchronize JDT LS `.classpath` files and generate editor debug/workspace configs (`.vscode/launch.json`, `.zed/debug.json`, `idempiere-dev.code-workspace`), restore backed-up PDE `.classpath` files, or scaffold `AGENTS.md` for AI coding agents.
+Synchronize IDE project metadata and generate editor debug/workspace configs (`.vscode/launch.json`, `.vscode/settings.json`, `idempiere-dev.code-workspace`, and `.idea/` for IntelliJ IDEA), restore backed-up PDE `.classpath`/`.project` files, or scaffold `AGENTS.md` for AI coding agents.
 
 ```bash
 idempiere-cli ide sync

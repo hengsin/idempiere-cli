@@ -120,6 +120,15 @@ class IdeSyncServiceTest {
         DevConfig config = devConfigService.load(devYaml);
         DevConfigService.ResolvedRuntime runtime = devConfigService.resolveRuntime(config);
 
+        // 1. Default/IDEA-only sync must generate .idea/ without touching tracked .classpath files
+        IdeSyncService.SyncResult ideaOnly = ideSyncService.sync(config, runtime, "idea", "idempiere-dev.code-workspace");
+        assertTrue(ideaOnly.syncedClasspaths().isEmpty(), "--ide=idea must not modify .classpath files");
+        assertEquals(originalBaseClasspath, Files.readString(baseClasspathFile, StandardCharsets.UTF_8));
+        assertEquals(originalClasspath, Files.readString(classpathFile, StandardCharsets.UTF_8));
+        assertTrue(Files.isRegularFile(tempDir.resolve(".idea/modules.xml")));
+        assertTrue(Files.isRegularFile(tempDir.resolve(".idea/modules/org.example.myplugin.iml")));
+
+        // 2. Full sync (--ide=all) also rewrites .classpath/.project and generates VS Code configs
         IdeSyncService.SyncResult syncResult = ideSyncService.sync(config, runtime, "all", "idempiere-dev.code-workspace");
 
         assertEquals(2, syncResult.syncedClasspaths().size());
@@ -142,15 +151,29 @@ class IdeSyncServiceTest {
                 "Fragment-Host JAR must be included when a fragment exports an imported package");
         assertTrue(Files.isRegularFile(pluginDir.resolve(".project")));
 
-        // Verify generated VS Code, Zed, and workspace files
+        // Verify generated VS Code and IntelliJ IDEA files
         assertTrue(Files.isRegularFile(tempDir.resolve(".vscode/launch.json")));
         assertTrue(Files.isRegularFile(tempDir.resolve(".vscode/settings.json")));
-        assertTrue(Files.isRegularFile(tempDir.resolve(".zed/debug.json")));
         assertTrue(Files.isRegularFile(tempDir.resolve("idempiere-dev.code-workspace")));
         assertTrue(Files.readString(tempDir.resolve(".vscode/launch.json")).contains("5005"));
         assertTrue(Files.readString(tempDir.resolve(".vscode/launch.json")).contains("stepFilters"));
         assertTrue(Files.readString(tempDir.resolve(".vscode/settings.json")).contains("\"java.import.maven.enabled\" : false"));
-        assertTrue(Files.readString(tempDir.resolve(".zed/debug.json")).contains("5005"));
+
+        // Verify IntelliJ IDEA project, modules (.iml with sibling module ref), and remote debug configs
+        assertTrue(Files.isRegularFile(tempDir.resolve(".idea/modules.xml")));
+        assertTrue(Files.isRegularFile(tempDir.resolve(".idea/misc.xml")));
+        assertTrue(Files.isRegularFile(tempDir.resolve(".idea/compiler.xml")));
+        assertTrue(Files.isRegularFile(tempDir.resolve(".idea/modules/org.adempiere.base.iml")));
+        assertTrue(Files.isRegularFile(tempDir.resolve(".idea/modules/org.example.myplugin.iml")));
+        assertTrue(Files.isRegularFile(tempDir.resolve(".idea/runConfigurations/Attach_to_iDempiere_Server.xml")));
+        assertTrue(Files.isRegularFile(tempDir.resolve(".idea/runConfigurations/Attach_to_iDempiere_Tests.xml")));
+        String pluginIml = Files.readString(tempDir.resolve(".idea/modules/org.example.myplugin.iml"));
+        assertTrue(pluginIml.contains("<orderEntry type=\"module\" module-name=\"org.adempiere.base\" />"),
+                "IntelliJ .iml should reference sibling workspace modules directly");
+        assertTrue(pluginIml.contains("com.google.gson_2.9.0.jar"));
+        assertTrue(Files.readString(tempDir.resolve(".idea/runConfigurations/Attach_to_iDempiere_Server.xml"))
+                .contains("value=\"5005\""));
+        assertFalse(Files.exists(tempDir.resolve(".zed/debug.json")));
 
         // Verify restore brings back exact original PDE .classpath for both core and plugin
         IdeSyncService.RestoreResult restoreResult = ideSyncService.restore(config);

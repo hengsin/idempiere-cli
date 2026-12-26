@@ -20,7 +20,7 @@ import java.util.concurrent.Callable;
 
 /**
  * Runs headless JUnit/OSGi Tycho tests for iDempiere core ({@code org.idempiere.test})
- * or a plugin repository, with optional JDWP remote debug suspend for VS Code / Zed.
+ * or a plugin repository, with optional JDWP remote debug suspend for VS Code / IntelliJ IDEA.
  */
 @Command(
         name = "test",

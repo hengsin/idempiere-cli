@@ -16,8 +16,8 @@ import java.util.Optional;
 import java.util.concurrent.Callable;
 
 /**
- * Synchronizes JDT LS {@code .classpath} files and editor debug/workspace configs
- * for VS Code, Antigravity, Zed, and Neovim without Eclipse PDE.
+ * Synchronizes IDE project metadata and debug/workspace configs
+ * for VS Code, Antigravity, IntelliJ IDEA, and Neovim without Eclipse PDE.
  */
 @Command(
         name = "ide",
@@ -41,8 +41,8 @@ public class IdeCommand {
         @Option(names = {"-c", "--config"}, description = "Path to idempiere.dev.yaml (default: auto-discover)")
         Path configPath;
 
-        @Option(names = {"--ide"}, description = "Target editor configs: all, vscode, zed (default: all)",
-                defaultValue = "all")
+        @Option(names = {"--ide"}, description = "Target editor configs: idea, vscode, all (default: idea)",
+                defaultValue = "idea")
         String ide;
 
         @Option(names = {"--workspace-file"}, description = "Output .code-workspace filename",
@@ -71,16 +71,20 @@ public class IdeCommand {
 
                 System.out.println("IDE Sync Complete");
                 System.out.println("==========================================");
-                System.out.println("  Synced .classpath files (" + result.syncedClasspaths().size() + "):");
-                for (Path p : result.syncedClasspaths()) {
-                    System.out.println("    * " + p);
+                if (!result.syncedClasspaths().isEmpty()) {
+                    System.out.println("  Synced .classpath/.project files (" + result.syncedClasspaths().size() + "):");
+                    for (Path p : result.syncedClasspaths()) {
+                        System.out.println("    * " + p);
+                    }
                 }
                 System.out.println("  Generated editor configs (" + result.generatedEditorFiles().size() + "):");
                 for (Path p : result.generatedEditorFiles()) {
                     System.out.println("    + " + p);
                 }
-                System.out.println("  Backups saved in: " + result.backupDir());
-                System.out.println("  Tip: Run 'idempiere-cli ide restore' before committing if .classpath is tracked in Git.");
+                if (!result.syncedClasspaths().isEmpty()) {
+                    System.out.println("  Backups saved in: " + result.backupDir());
+                    System.out.println("  Tip: Run 'idempiere-cli ide restore' before committing if .classpath/.project are tracked in Git.");
+                }
 
                 if (!result.unresolvedDependencies().isEmpty()) {
                     System.out.println("\n  Unresolved OSGi entries (" + result.unresolvedDependencies().size() + "):");
@@ -312,7 +316,7 @@ public class IdeCommand {
                     - **Compile & reload this bundle in running Equinox:** `idempiere-cli reload %s --build`
                     - **Inspect OSGi state or diagnose unresolved bundles:** `idempiere-cli reload --status` or `idempiere-cli osgi ss %s`
                     - **Run headless tests (optional JDWP 5006):** `idempiere-cli test [TestClass#method] [--debug]`
-                    - **Sync/restore JDT LS `.classpath` for VS Code / Zed:** `idempiere-cli ide sync` / `idempiere-cli ide restore`
+                    - **Sync/restore IDE configs for VS Code / IntelliJ IDEA:** `idempiere-cli ide sync` / `idempiere-cli ide restore`
                     - **REST & MCP helpers:** `idempiere-cli rest token --export`, `idempiere-cli mcp inspect --with-token`
                     - **DB safety & 2Pack (YAML/JSON/XML):** `idempiere-cli db snapshot before-change`, `idempiere-cli db migrate`, `idempiere-cli pack normalize <zip>`, `idempiere-cli pack apply <dir>`
 

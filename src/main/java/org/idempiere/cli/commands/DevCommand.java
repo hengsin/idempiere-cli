@@ -410,8 +410,8 @@ public class DevCommand implements Callable<Integer> {
                 if (syncAfter) {
                     DevConfig loaded = devConfigService.load(outFile);
                     DevConfigService.ResolvedRuntime runtime = devConfigService.resolveRuntime(loaded);
-                    ideSyncService.sync(loaded, runtime, "all", "idempiere-dev.code-workspace");
-                    System.out.println("IDE sync completed.");
+                    ideSyncService.sync(loaded, runtime, "idea", "idempiere-dev.code-workspace");
+                    System.out.println("IDE sync completed (IntelliJ IDEA).");
                 }
                 return ExitCodes.SUCCESS;
             } catch (Exception e) {

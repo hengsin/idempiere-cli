@@ -103,8 +103,8 @@ class SetupDevEnvCommandTest {
     }
 
     @Test
-    @Launch({"setup-dev-env", "--ide=zed", "--dry-run"})
-    void testZedIdePassesValidation(LaunchResult result) {
+    @Launch({"setup-dev-env", "--ide=idea", "--dry-run"})
+    void testIdeaIdePassesValidation(LaunchResult result) {
         assertEquals(0, result.exitCode());
     }
 

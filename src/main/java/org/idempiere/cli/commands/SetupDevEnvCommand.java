@@ -54,7 +54,7 @@ import java.util.concurrent.Callable;
 )
 public class SetupDevEnvCommand implements Callable<Integer> {
 
-    @Option(names = "--ide", description = "Target IDE: eclipse, vscode, zed, or none (default: eclipse)", defaultValue = "eclipse")
+    @Option(names = "--ide", description = "Target IDE: eclipse, vscode, idea, or none (default: eclipse)", defaultValue = "eclipse")
     String ide;
 
     @Option(names = "--db", description = "Database type: postgresql or oracle (default: postgresql)", defaultValue = "postgresql")
@@ -222,13 +222,13 @@ public class SetupDevEnvCommand implements Callable<Integer> {
         // Validate IDE selection
         if (!"eclipse".equals(normalizedIde)
                 && !"vscode".equals(normalizedIde)
-                && !"zed".equals(normalizedIde)
+                && !"idea".equals(normalizedIde)
                 && !"none".equals(normalizedIde)) {
             if (skipWorkspace) {
                 System.err.println("Warning: --ide is ignored when --skip-workspace is set.");
             } else {
                 System.err.println("Error: Unsupported IDE '" + ide
-                        + "'. Supported values: eclipse, vscode, zed, none.");
+                        + "'. Supported values: eclipse, vscode, idea, none.");
                 hasErrors = true;
             }
         }

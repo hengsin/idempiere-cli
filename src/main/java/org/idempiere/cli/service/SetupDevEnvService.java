@@ -488,7 +488,7 @@ public class SetupDevEnvService {
 
     /**
      * Generates a starter {@code idempiere.dev.yaml} alongside {@code sourceDir} and runs
-     * {@link IdeSyncService} when {@code --ide=vscode} or {@code --ide=zed} is chosen.
+     * {@link IdeSyncService} when {@code --ide=vscode} or {@code --ide=idea} is chosen.
      */
     boolean setupLightweightIde(SetupConfig config) {
         try {
@@ -523,7 +523,7 @@ public class SetupDevEnvService {
                 System.out.println("  Keeping existing " + devYaml);
             }
 
-            if ("vscode".equalsIgnoreCase(config.getIde()) || "zed".equalsIgnoreCase(config.getIde())) {
+            if ("vscode".equalsIgnoreCase(config.getIde()) || "idea".equalsIgnoreCase(config.getIde())) {
                 DevConfig devConfig = devConfigService.load(devYaml);
                 try {
                     DevConfigService.ResolvedRuntime runtime = devConfigService.resolveRuntime(devConfig);

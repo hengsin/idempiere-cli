@@ -1,6 +1,6 @@
 # Eclipse-Free Development and Debugging Loop
 
-Run, reload, test, and debug iDempiere core and multi-plugin stacks (for example core + `idempiere-rest` + `idempiere-mcp`) from the terminal using any LSP/DAP editor (VS Code, Antigravity, Zed, Neovim) or AI coding agent without Eclipse PDE.
+Run, reload, test, and debug iDempiere core and multi-plugin stacks (for example core + `idempiere-rest` + `idempiere-mcp`) from the terminal using VS Code, Antigravity, IntelliJ IDEA, or AI coding agents without Eclipse PDE.
 
 ## Prerequisites
 
@@ -28,7 +28,7 @@ idp dev setup -i
 # idp dev setup --db-host localhost --db-port 5432 --db-name idempiere \
 #   --db-user adempiere --db-pass adempiere --http-port 8080 --https-port 8443
 
-# 4. Generate idempiere.dev.yaml and sync JDT LS / VS Code / Zed configs
+# 4. Generate idempiere.dev.yaml and sync VS Code / IntelliJ IDEA configs
 idp dev init idempiere idempiere-rest idempiere-mcp --sync
 
 # 5. Boot Equinox with JDWP + OSGi diag + live auto-compile/reload
@@ -39,7 +39,7 @@ Alternatively, bootstrap everything (including Docker PostgreSQL) in one command
 
 ```bash
 idempiere-cli setup-dev-env --ide=vscode --include-rest --include-mcp --with-docker --non-interactive
-# Alternatives: --ide=zed or --ide=none
+# Alternatives: --ide=idea or --ide=none
 ```
 
 ## 1. Generate `idempiere.dev.yaml`
@@ -85,21 +85,26 @@ env:
   MCP_CORS_ORIGIN: "*"
 ```
 
-## 2. Synchronize Editor Classpaths and Debug Configs
+## 2. Synchronize Editor Project and Debug Configs
 
-`eclipse.jdt.ls` (used by VS Code, Antigravity, Zed, and Neovim) does not natively resolve `org.eclipse.pde.core.requiredPlugins` from Tycho target platforms. `ide sync` resolves OSGi `Require-Bundle`, `Import-Package`, `Fragment-Host` class providers, and `-sources.jar` attachments into explicit `.classpath` entries and generates editor attach configs:
+IntelliJ IDEA Community (recommended) and VS Code / Antigravity (`eclipse.jdt.ls`) do not natively resolve `org.eclipse.pde.core.requiredPlugins` from Tycho target platforms. `ide sync` resolves OSGi `Require-Bundle`, `Import-Package`, `Fragment-Host` class providers, and `-sources.jar` attachments and generates editor attach configs:
 
 ```bash
+# Default: IntelliJ IDEA (.idea/ only — touches ZERO tracked .classpath/.project files)
 idempiere-cli ide sync
+
+# Opt-in: VS Code / Antigravity / Cursor (also rewrites .classpath/.project with backups)
+idempiere-cli ide sync --ide=vscode
+
+# Or generate both IntelliJ IDEA and VS Code configs
+idempiere-cli ide sync --ide=all
 ```
 
 This generates:
-- Updated `.classpath` for all local core modules under `idempiere/` and each `path:` plugin (original `.classpath` files are backed up once in `.idp/backups/`)
-- `.vscode/launch.json` (JDWP attach on port `5005` and test attach on port `5006`)
-- `.zed/debug.json`
-- `idempiere-dev.code-workspace` (multi-root workspace with Hot Code Replace enabled)
+- **IntelliJ IDEA (default):** `.idea/modules/*.iml` (linking sibling workspace modules directly), `.idea/modules.xml`, `.idea/misc.xml`, `.idea/compiler.xml`, and Remote JVM Debug run configurations for `localhost:5005` (server) and `localhost:5006` (tests).
+- **VS Code (`--ide=vscode` or `--ide=all`):** updated `.classpath`/`.project` for all local core modules and `path:` plugins (backed up in `.idp/backups/`), `.vscode/launch.json` (with step filters), `.vscode/settings.json` (Java 17 runtime, m2e disabled), and `idempiere-dev.code-workspace`.
 
-Before committing changes in tracked plugin repositories, restore the original PDE `.classpath` files cleanly:
+If you used `--ide=vscode` or `--ide=all`, restore the original PDE `.classpath`/`.project` files before committing:
 
 ```bash
 idempiere-cli ide restore
@@ -167,7 +172,7 @@ Run JUnit/OSGi tests in `org.idempiere.test` (automatically supplying the requir
 # Run a single test class or method
 idempiere-cli test PoExporterTest#testExport
 
-# Suspend test JVM on JDWP port 5006 so VS Code / Zed can attach
+# Suspend test JVM on JDWP port 5006 so VS Code / IntelliJ IDEA can attach
 idempiere-cli test PoExporterTest --debug
 
 # Preview the exact Maven command

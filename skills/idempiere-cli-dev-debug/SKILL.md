@@ -5,7 +5,7 @@ description: Run, debug, reload, test, and sync IDE classpaths for iDempiere cor
 
 # iDempiere Eclipse-Free Dev & Debug Loop
 
-Use `idempiere-cli` to run and debug iDempiere Equinox and multi-plugin stacks (for example core + `idempiere-rest` + `idempiere-mcp`) from the terminal and attach from VS Code, Antigravity, Zed, or Neovim without Eclipse PDE.
+Use `idempiere-cli` to run and debug iDempiere Equinox and multi-plugin stacks (for example core + `idempiere-rest` + `idempiere-mcp`) from the terminal and attach from VS Code, Antigravity, or IntelliJ IDEA without Eclipse PDE.
 
 ## Agent Build Coordination (Avoid Racing `dev --watch`)
 
@@ -62,14 +62,16 @@ env:
   MCP_CORS_ORIGIN: "*"
 ```
 
-## 2. Synchronize JDT LS Classpaths and Editor Debug Configs
+## 2. Synchronize IDE Project and Debug Configs
 
 ```bash
-# Generates JDT LS .classpath (backing up originals in .idp/backups/),
-# .vscode/launch.json, .zed/debug.json, and idempiere-dev.code-workspace
+# Default: IntelliJ IDEA (.idea/ with modules + Remote Debug 5005/5006; touches zero tracked files)
 idempiere-cli ide sync
 
-# Restore pristine PDE .classpath files before committing tracked repos
+# Opt-in: VS Code / Antigravity / Cursor (also rewrites .classpath/.project with backups in .idp/backups/)
+idempiere-cli ide sync --ide=vscode
+
+# Restore pristine PDE .classpath/.project files before committing (only needed if --ide=vscode or --ide=all was used)
 idempiere-cli ide restore
 ```
 
@@ -119,7 +121,7 @@ idempiere-cli mcp inspect --with-token
 # Run a single core JUnit/OSGi test
 idempiere-cli test PoExporterTest#testMethod
 
-# Suspend test JVM on JDWP port 5006 so VS Code / Zed can attach
+# Suspend test JVM on JDWP port 5006 so VS Code / IntelliJ IDEA can attach
 idempiere-cli test PoExporterTest --debug
 ```
 

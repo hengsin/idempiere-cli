@@ -26,7 +26,7 @@ import java.util.Set;
 import java.util.stream.Stream;
 
 /**
- * Resolves OSGi bundle dependencies for JDT LS (VS Code, Antigravity, Zed, Neovim)
+ * Resolves OSGi bundle dependencies for VS Code / Antigravity (JDT LS) and IntelliJ IDEA
  * without requiring Eclipse PDE, and generates editor debug/workspace configs.
  */
 @ApplicationScoped
@@ -67,8 +67,8 @@ public class IdeSyncService {
     }
 
     /**
-     * Synchronizes JDT LS {@code .classpath} files for all local core source modules and local
-     * {@code path:} plugins, and generates VS Code / Zed debug & workspace configurations.
+     * Synchronizes IDE project metadata and generates VS Code and/or IntelliJ IDEA
+     * debug & workspace configurations.
      */
     public SyncResult sync(
             DevConfig config,
@@ -78,7 +78,13 @@ public class IdeSyncService {
     ) throws IOException {
         Path baseDir = config.getConfigDir() != null ? config.getConfigDir() : Path.of(".").toAbsolutePath().normalize();
         Path backupDir = baseDir.resolve(".idp").resolve("backups");
-        Files.createDirectories(backupDir);
+
+        String target = (ideTarget != null && !ideTarget.isBlank()) ? ideTarget.trim().toLowerCase() : "idea";
+        boolean syncVscode = "all".equals(target) || "vscode".equals(target);
+        boolean syncIdea = "all".equals(target) || "idea".equals(target) || "intellij".equals(target);
+        if (syncVscode) {
+            Files.createDirectories(backupDir);
+        }
 
         // 1. Collect all local source bundle directories (core source modules + path: plugins)
         List<Path> coreSourceDirs = devConfigService.discoverCoreSourceModules(runtime.idempiereRoot());
@@ -93,13 +99,17 @@ public class IdeSyncService {
         }
         List<Path> localBundleDirs = new ArrayList<>(coreSourceDirs);
         localBundleDirs.addAll(localPluginDirs);
+        Set<Path> coreSourceSet = new LinkedHashSet<>(coreSourceDirs);
 
         // 2. Build unified bundle, export-package, and sources index
         BundleIndex index = buildBundleIndex(config, runtime, localBundleDirs);
 
-        // 3. Rewrite .classpath for each local source bundle (backing up originals once)
+        // 3. Resolve dependencies per local module; rewrite .classpath/.project when targeting VS Code / JDT LS
         List<Path> syncedClasspaths = new ArrayList<>();
         Set<String> unresolved = new LinkedHashSet<>();
+        Map<String, Path> localModuleDirsByBsn = new LinkedHashMap<>();
+        Map<String, OsgiManifestReader.BundleMetadata> localMetaByBsn = new LinkedHashMap<>();
+        Map<String, List<ResolvedLibEntry>> resolvedByBsn = new LinkedHashMap<>();
 
         for (Path bundleDir : localBundleDirs) {
             Optional<OsgiManifestReader.BundleMetadata> metaOpt = manifestReader.read(bundleDir);
@@ -107,49 +117,54 @@ public class IdeSyncService {
                 continue;
             }
             OsgiManifestReader.BundleMetadata meta = metaOpt.get();
-            Path classpathFile = bundleDir.resolve(".classpath");
-            Path backupFile = backupDir.resolve(meta.symbolicName() + ".classpath.bak");
-            Path backupMetaFile = backupDir.resolve(meta.symbolicName() + ".classpath.path");
-
-            // Backup original only once (so repeated syncs never overwrite the original PDE .classpath)
-            if (Files.isRegularFile(classpathFile) && !Files.exists(backupFile)) {
-                String currentContent = Files.readString(classpathFile, StandardCharsets.UTF_8);
-                if (!currentContent.contains(GENERATED_MARKER)) {
-                    Files.copy(classpathFile, backupFile, StandardCopyOption.REPLACE_EXISTING);
-                    Files.writeString(backupMetaFile, classpathFile.toAbsolutePath().toString(), StandardCharsets.UTF_8);
-                }
-            }
-
-            // Use pristine backup as template if present so repeated syncs stay idempotent
-            Path templateClasspath = Files.isRegularFile(backupFile) ? backupFile : classpathFile;
+            localModuleDirsByBsn.put(meta.symbolicName(), bundleDir);
+            localMetaByBsn.put(meta.symbolicName(), meta);
             List<ResolvedLibEntry> libs = resolveDependenciesForBundle(meta, index, unresolved);
-            String newClasspath = generateClasspathXml(bundleDir, templateClasspath, libs);
-            Files.writeString(classpathFile, newClasspath, StandardCharsets.UTF_8);
-            syncedClasspaths.add(classpathFile);
+            resolvedByBsn.put(meta.symbolicName(), libs);
 
-            // Ensure clean JDT-only .project (strips m2e/PDE natures that trigger broken Maven builds in JDT LS)
-            Path projectFile = bundleDir.resolve(".project");
-            Path projectBackupFile = backupDir.resolve(meta.symbolicName() + ".project.bak");
-            Path projectBackupMetaFile = backupDir.resolve(meta.symbolicName() + ".project.path");
-            if (Files.isRegularFile(projectFile) && !Files.exists(projectBackupFile)) {
-                String currentProject = Files.readString(projectFile, StandardCharsets.UTF_8);
-                if (!currentProject.contains(GENERATED_MARKER)) {
-                    Files.copy(projectFile, projectBackupFile, StandardCopyOption.REPLACE_EXISTING);
-                    Files.writeString(projectBackupMetaFile, projectFile.toAbsolutePath().toString(), StandardCharsets.UTF_8);
+            if (syncVscode) {
+                Path classpathFile = bundleDir.resolve(".classpath");
+                Path backupFile = backupDir.resolve(meta.symbolicName() + ".classpath.bak");
+                Path backupMetaFile = backupDir.resolve(meta.symbolicName() + ".classpath.path");
+
+                // Backup original only once (so repeated syncs never overwrite the original PDE .classpath)
+                if (Files.isRegularFile(classpathFile) && !Files.exists(backupFile)) {
+                    String currentContent = Files.readString(classpathFile, StandardCharsets.UTF_8);
+                    if (!currentContent.contains(GENERATED_MARKER)) {
+                        Files.copy(classpathFile, backupFile, StandardCopyOption.REPLACE_EXISTING);
+                        Files.writeString(backupMetaFile, classpathFile.toAbsolutePath().toString(), StandardCharsets.UTF_8);
+                    }
                 }
+
+                // Use pristine backup as template if present so repeated syncs stay idempotent
+                Path templateClasspath = Files.isRegularFile(backupFile) ? backupFile : classpathFile;
+                String newClasspath = generateClasspathXml(bundleDir, templateClasspath, libs);
+                Files.writeString(classpathFile, newClasspath, StandardCharsets.UTF_8);
+                syncedClasspaths.add(classpathFile);
+
+                // Ensure clean JDT-only .project (strips m2e/PDE natures that trigger broken Maven builds in JDT LS)
+                Path projectFile = bundleDir.resolve(".project");
+                Path projectBackupFile = backupDir.resolve(meta.symbolicName() + ".project.bak");
+                Path projectBackupMetaFile = backupDir.resolve(meta.symbolicName() + ".project.path");
+                if (Files.isRegularFile(projectFile) && !Files.exists(projectBackupFile)) {
+                    String currentProject = Files.readString(projectFile, StandardCharsets.UTF_8);
+                    if (!currentProject.contains(GENERATED_MARKER)) {
+                        Files.copy(projectFile, projectBackupFile, StandardCopyOption.REPLACE_EXISTING);
+                        Files.writeString(projectBackupMetaFile, projectFile.toAbsolutePath().toString(), StandardCharsets.UTF_8);
+                    }
+                }
+                Path templateProject = Files.isRegularFile(projectBackupFile) ? projectBackupFile : projectFile;
+                String projectName = readProjectName(templateProject, meta.symbolicName());
+                Files.writeString(projectFile, generateMinimalProjectXml(projectName), StandardCharsets.UTF_8);
             }
-            Path templateProject = Files.isRegularFile(projectBackupFile) ? projectBackupFile : projectFile;
-            String projectName = readProjectName(templateProject, meta.symbolicName());
-            Files.writeString(projectFile, generateMinimalProjectXml(projectName), StandardCharsets.UTF_8);
         }
 
-        // 4. Generate editor configs (.vscode/launch.json, .zed/debug.json, .code-workspace)
+        // 4. Generate editor configs (.vscode/*, .code-workspace, .idea/*)
         List<Path> generatedEditorFiles = new ArrayList<>();
-        String target = ideTarget != null ? ideTarget.toLowerCase() : "all";
         int jdwpPort = config.getRuntime().getJdwp().getPort();
         ObjectMapper mapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
 
-        if ("all".equals(target) || "vscode".equals(target)) {
+        if (syncVscode) {
             Path vscodeDir = baseDir.resolve(".vscode");
             Files.createDirectories(vscodeDir);
             Path launchJson = vscodeDir.resolve("launch.json");
@@ -169,12 +184,9 @@ public class IdeSyncService {
             generatedEditorFiles.add(wsFile);
         }
 
-        if ("all".equals(target) || "zed".equals(target)) {
-            Path zedDir = baseDir.resolve(".zed");
-            Files.createDirectories(zedDir);
-            Path zedDebugJson = zedDir.resolve("debug.json");
-            Files.writeString(zedDebugJson, buildZedDebugJson(mapper, jdwpPort), StandardCharsets.UTF_8);
-            generatedEditorFiles.add(zedDebugJson);
+        if (syncIdea) {
+            generatedEditorFiles.addAll(generateIdeaProjectFiles(
+                    baseDir, coreSourceSet, localModuleDirsByBsn, localMetaByBsn, resolvedByBsn, jdwpPort));
         }
 
         return new SyncResult(syncedClasspaths, generatedEditorFiles, new ArrayList<>(unresolved), backupDir);
@@ -499,9 +511,13 @@ public class IdeSyncService {
                 }
             }
         }
-        // Also include non-test fragments attached to this host bundle (e.g. org.idempiere.zk.datatable on org.adempiere.ui.zk)
+        // Also include non-test fragments attached to this host bundle (e.g. org.idempiere.zk.datatable on org.adempiere.ui.zk),
+        // skipping when self is itself a fragment of this same host to avoid sibling-fragment cycles in IntelliJ IDEA.
+        OsgiManifestReader.BundleMetadata selfMeta = index.byBsn().get(selfBsn);
+        boolean selfIsFragmentOfThisHost = selfMeta != null && selfMeta.fragment()
+                && bsn.equals(selfMeta.fragmentHost());
         List<String> attachedFragments = index.fragmentsByHost().get(bsn);
-        if (attachedFragments != null) {
+        if (attachedFragments != null && !selfIsFragmentOfThisHost) {
             for (String fragBsn : attachedFragments) {
                 if (!fragBsn.equals(selfBsn) && !fragBsn.endsWith(".test") && !fragBsn.endsWith(".tests")) {
                     addBundleEntries(fragBsn, selfBsn, index, resolved, resolvedBsns);
@@ -711,25 +727,231 @@ public class IdeSyncService {
         return mapper.writeValueAsString(root) + "\n";
     }
 
-    private String buildZedDebugJson(ObjectMapper mapper, int jdwpPort) throws IOException {
-        List<Map<String, Object>> configs = new ArrayList<>();
-        Map<String, Object> attachServer = new LinkedHashMap<>();
-        attachServer.put("label", "Attach to iDempiere Server (JDWP " + jdwpPort + ")");
-        attachServer.put("adapter", "Java");
-        attachServer.put("request", "attach");
-        attachServer.put("hostName", "localhost");
-        attachServer.put("port", jdwpPort);
-        configs.add(attachServer);
+    /**
+     * Generates a complete IntelliJ IDEA project under {@code <baseDir>/.idea/} with per-module
+     * {@code .iml} files (linking sibling local modules directly and attaching OSGi JARs + sources)
+     * and Remote JVM Debug run configurations for server JDWP and headless tests.
+     */
+    private List<Path> generateIdeaProjectFiles(
+            Path baseDir,
+            Set<Path> coreSourceSet,
+            Map<String, Path> localModuleDirsByBsn,
+            Map<String, OsgiManifestReader.BundleMetadata> localMetaByBsn,
+            Map<String, List<ResolvedLibEntry>> resolvedByBsn,
+            int jdwpPort
+    ) throws IOException {
+        List<Path> created = new ArrayList<>();
+        Path ideaDir = baseDir.resolve(".idea");
+        Path modulesDir = ideaDir.resolve("modules");
+        Path runConfigsDir = ideaDir.resolve("runConfigurations");
+        Files.createDirectories(modulesDir);
+        Files.createDirectories(runConfigsDir);
 
-        Map<String, Object> attachTests = new LinkedHashMap<>();
-        attachTests.put("label", "Attach to iDempiere Tests (JDWP 5006)");
-        attachTests.put("adapter", "Java");
-        attachTests.put("request", "attach");
-        attachTests.put("hostName", "localhost");
-        attachTests.put("port", 5006);
-        configs.add(attachTests);
+        // Map compiled local module class directories back to their BSN so .iml files use sibling module refs
+        Map<Path, String> localClassesDirToBsn = new LinkedHashMap<>();
+        for (Map.Entry<String, Path> e : localModuleDirsByBsn.entrySet()) {
+            Path modDir = e.getValue().toAbsolutePath().normalize();
+            localClassesDirToBsn.put(modDir.resolve("target/classes").normalize(), e.getKey());
+            localClassesDirToBsn.put(modDir.resolve("bin").normalize(), e.getKey());
+            localClassesDirToBsn.put(modDir, e.getKey());
+        }
 
-        return mapper.writeValueAsString(configs) + "\n";
+        // 1. Per-module .iml files inside .idea/modules/ (keeps tracked repos clean)
+        List<String> moduleEntriesXml = new ArrayList<>();
+        for (Map.Entry<String, Path> e : localModuleDirsByBsn.entrySet()) {
+            String bsn = e.getKey();
+            Path modDir = e.getValue().toAbsolutePath().normalize();
+            OsgiManifestReader.BundleMetadata meta = localMetaByBsn.get(bsn);
+            List<ResolvedLibEntry> libs = resolvedByBsn.getOrDefault(bsn, List.of());
+
+            Path imlFile = modulesDir.resolve(bsn + ".iml");
+            String imlXml = buildIdeaModuleIml(bsn, modDir, meta, libs, localClassesDirToBsn);
+            Files.writeString(imlFile, imlXml, StandardCharsets.UTF_8);
+
+            String group = coreSourceSet.contains(modDir) ? "core" : "plugins";
+            moduleEntriesXml.add("\t\t\t<module fileurl=\"file://$PROJECT_DIR$/.idea/modules/"
+                    + escapeXml(bsn) + ".iml\" filepath=\"$PROJECT_DIR$/.idea/modules/"
+                    + escapeXml(bsn) + ".iml\" group=\"" + group + "\" />");
+        }
+
+        // 2. .idea/modules.xml
+        Path modulesXml = ideaDir.resolve("modules.xml");
+        StringBuilder mx = new StringBuilder();
+        mx.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+        mx.append(GENERATED_MARKER).append('\n');
+        mx.append("<project version=\"4\">\n");
+        mx.append("  <component name=\"ProjectModuleManager\">\n");
+        mx.append("    <modules>\n");
+        for (String entry : moduleEntriesXml) {
+            mx.append(entry).append('\n');
+        }
+        mx.append("    </modules>\n");
+        mx.append("  </component>\n");
+        mx.append("</project>\n");
+        Files.writeString(modulesXml, mx.toString(), StandardCharsets.UTF_8);
+        created.add(modulesXml);
+
+        // 3. .idea/misc.xml (JDK 17 project root)
+        Path miscXml = ideaDir.resolve("misc.xml");
+        String miscContent = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                %s
+                <project version="4">
+                  <component name="ProjectRootManager" version="2" languageLevel="JDK_17" default="true" project-jdk-name="17" project-jdk-type="JavaSDK">
+                    <output url="file://$PROJECT_DIR$/.idp/idea-out" />
+                  </component>
+                </project>
+                """.formatted(GENERATED_MARKER);
+        Files.writeString(miscXml, miscContent, StandardCharsets.UTF_8);
+        created.add(miscXml);
+
+        // 4. .idea/compiler.xml (Java 17 bytecode target, no annotation processor noise)
+        Path compilerXml = ideaDir.resolve("compiler.xml");
+        String compilerContent = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                %s
+                <project version="4">
+                  <component name="CompilerConfiguration">
+                    <bytecodeTargetLevel target="17" />
+                    <annotationProcessing>
+                      <profile default="true" name="Default" enabled="false" />
+                    </annotationProcessing>
+                  </component>
+                </project>
+                """.formatted(GENERATED_MARKER);
+        Files.writeString(compilerXml, compilerContent, StandardCharsets.UTF_8);
+        created.add(compilerXml);
+
+        // 5. .idea/runConfigurations/Attach_to_iDempiere_Server.xml & Tests.xml
+        Path serverDebugXml = runConfigsDir.resolve("Attach_to_iDempiere_Server.xml");
+        Files.writeString(serverDebugXml, buildIdeaRemoteDebugXml("Attach to iDempiere Server (JDWP " + jdwpPort + ")", jdwpPort),
+                StandardCharsets.UTF_8);
+        created.add(serverDebugXml);
+
+        Path testDebugXml = runConfigsDir.resolve("Attach_to_iDempiere_Tests.xml");
+        Files.writeString(testDebugXml, buildIdeaRemoteDebugXml("Attach to iDempiere Tests (JDWP 5006)", 5006),
+                StandardCharsets.UTF_8);
+        created.add(testDebugXml);
+
+        return created;
+    }
+
+    private String buildIdeaModuleIml(
+            String bsn,
+            Path modDir,
+            OsgiManifestReader.BundleMetadata meta,
+            List<ResolvedLibEntry> libs,
+            Map<Path, String> localClassesDirToBsn
+    ) {
+        String modUrl = toIdeaFileUrl(modDir);
+        StringBuilder xml = new StringBuilder();
+        xml.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+        xml.append(GENERATED_MARKER).append('\n');
+        xml.append("<module type=\"JAVA_MODULE\" version=\"4\">\n");
+        xml.append("  <component name=\"NewModuleRootManager\" LANGUAGE_LEVEL=\"JDK_17\" inherit-compiler-output=\"false\">\n");
+        xml.append("    <output url=\"").append(escapeXml(modUrl)).append("/target/classes\" />\n");
+        xml.append("    <exclude-output />\n");
+        xml.append("    <content url=\"").append(escapeXml(modUrl)).append("\">\n");
+        if (Files.isDirectory(modDir.resolve("src"))) {
+            boolean isTestMod = bsn.endsWith(".test") || bsn.endsWith(".tests");
+            xml.append("      <sourceFolder url=\"").append(escapeXml(modUrl))
+                    .append("/src\" isTestSource=\"").append(isTestMod).append("\" />\n");
+        }
+        xml.append("      <excludeFolder url=\"").append(escapeXml(modUrl)).append("/target\" />\n");
+        xml.append("    </content>\n");
+        xml.append("    <orderEntry type=\"inheritedJdk\" />\n");
+        xml.append("    <orderEntry type=\"sourceFolder\" forTests=\"false\" />\n");
+
+        // Own embedded Bundle-ClassPath JARs (marked exported so dependent IntelliJ modules see them)
+        Set<Path> emittedLibPaths = new LinkedHashSet<>();
+        if (meta != null) {
+            for (String bcp : meta.bundleClassPath()) {
+                if (!".".equals(bcp) && !bcp.isBlank()) {
+                    Path nestedJar = modDir.resolve(bcp).toAbsolutePath().normalize();
+                    if (Files.exists(nestedJar) && emittedLibPaths.add(nestedJar)) {
+                        appendIdeaLibraryEntry(xml, nestedJar, null, true);
+                    }
+                }
+            }
+        }
+
+        // Resolved OSGi dependencies: use sibling module refs for local modules, module-library for external JARs
+        Set<String> emittedModules = new LinkedHashSet<>();
+        for (ResolvedLibEntry lib : libs) {
+            Path absLib = lib.binaryPath().toAbsolutePath().normalize();
+            String siblingBsn = localClassesDirToBsn.get(absLib);
+            if (siblingBsn != null && !siblingBsn.equals(bsn)) {
+                if (emittedModules.add(siblingBsn)) {
+                    xml.append("    <orderEntry type=\"module\" module-name=\"")
+                            .append(escapeXml(siblingBsn)).append("\" />\n");
+                }
+                continue;
+            }
+            if (emittedLibPaths.add(absLib)) {
+                appendIdeaLibraryEntry(xml, absLib, lib.sourcePath(), false);
+            }
+        }
+
+        xml.append("  </component>\n");
+        xml.append("</module>\n");
+        return xml.toString();
+    }
+
+    private void appendIdeaLibraryEntry(StringBuilder xml, Path binaryPath, Path sourcePath, boolean exported) {
+        xml.append("    <orderEntry type=\"module-library\"").append(exported ? " exported=\"\"" : "").append(">\n");
+        xml.append("      <library>\n");
+        xml.append("        <CLASSES>\n");
+        xml.append("          <root url=\"").append(escapeXml(toIdeaRootUrl(binaryPath))).append("\" />\n");
+        xml.append("        </CLASSES>\n");
+        xml.append("        <JAVADOC />\n");
+        if (sourcePath != null && Files.exists(sourcePath)) {
+            xml.append("        <SOURCES>\n");
+            xml.append("          <root url=\"").append(escapeXml(toIdeaRootUrl(sourcePath.toAbsolutePath().normalize()))).append("\" />\n");
+            xml.append("        </SOURCES>\n");
+        } else {
+            xml.append("        <SOURCES />\n");
+        }
+        xml.append("      </library>\n");
+        xml.append("    </orderEntry>\n");
+    }
+
+    private String buildIdeaRemoteDebugXml(String name, int port) {
+        return """
+                <component name="ProjectRunConfigurationManager">
+                  <configuration default="false" name="%s" type="Remote">
+                    <option name="USE_SOCKET_TRANSPORT" value="true" />
+                    <option name="SERVER_MODE" value="false" />
+                    <option name="SHMEM_ADDRESS" />
+                    <option name="HOST" value="localhost" />
+                    <option name="PORT" value="%d" />
+                    <option name="AUTO_RESTART" value="false" />
+                    <RunnerSettings RunnerId="Debug">
+                      <option name="DEBUG_PORT" value="%d" />
+                      <option name="LOCAL" value="false" />
+                    </RunnerSettings>
+                    <method v="2" />
+                  </configuration>
+                </component>
+                """.formatted(escapeXml(name), port, port);
+    }
+
+    private static String toIdeaFileUrl(Path path) {
+        String normalized = path.toAbsolutePath().normalize().toString().replace('\\', '/');
+        if (!normalized.startsWith("/")) {
+            normalized = "/" + normalized;
+        }
+        return "file://" + normalized;
+    }
+
+    private static String toIdeaRootUrl(Path path) {
+        String normalized = path.toAbsolutePath().normalize().toString().replace('\\', '/');
+        if (!normalized.startsWith("/")) {
+            normalized = "/" + normalized;
+        }
+        if (!Files.isDirectory(path) && (normalized.endsWith(".jar") || normalized.endsWith(".zip"))) {
+            return "jar://" + normalized + "!/";
+        }
+        return "file://" + normalized;
     }
 
     private String buildCodeWorkspaceJson(
